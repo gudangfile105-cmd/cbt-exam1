@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -1656,6 +1657,7 @@
       }
       const activePaket = findPaket(state.selectedPaketIdForSoal) || allowedPakets[0] || null;
       const guruInfo = state.currentRole === 'guru' ? findGuru(state.currentUserId) : null;
+      const activeJadwal = activePaket ? state.jadwalUjian.find((j) => j.paketId === activePaket.id && j.status === 'Aktif') : null;
 
       return `
         <div class="space-y-6">
@@ -1692,6 +1694,7 @@
                   const k = findKelas(p.kelasId);
                   const m = findMapel(p.mapelId);
                   const isSel = activePaket && activePaket.id === p.id;
+                  const jdw = state.jadwalUjian.find((j) => j.paketId === p.id && j.status === 'Aktif');
                   return `
                     <button type="button" onclick="selectPaketSoal('${p.id}')"
                       class="text-left p-4 rounded-3xl border transition-all ${
@@ -1703,7 +1706,10 @@
                         <span class="px-2.5 py-0.5 rounded-lg bg-[#FFB703] text-[#263238] text-[10px] font-black">
                           ${escapeHtml(k?.nama || '')} • ${escapeHtml(m?.kode || '')}
                         </span>
-                        <span class="text-[11px] font-extrabold ${isSel ? 'text-amber-300' : 'text-slate-500'}">${p.soal.length} Butir</span>
+                        <div class="flex items-center gap-1.5">
+                          ${jdw ? `<span class="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 text-[10px] font-black">TOKEN: ${escapeHtml(jdw.token)}</span>` : ''}
+                          <span class="text-[11px] font-extrabold ${isSel ? 'text-amber-300' : 'text-slate-500'}">${p.soal.length} Butir</span>
+                        </div>
                       </div>
                       <div class="font-black text-sm line-clamp-1">${escapeHtml(p.judul)}</div>
                     </button>
@@ -1717,10 +1723,22 @@
             <div class="bg-white rounded-3xl border border-amber-200 p-5 sm:p-6 space-y-5">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                 <div>
-                  <div class="text-[11px] font-black text-amber-600">${escapeHtml(activePaket.kode)}</div>
-                  <h2 class="text-lg font-black text-[#263238]">${escapeHtml(activePaket.judul)}</h2>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[11px] font-black text-amber-600">${escapeHtml(activePaket.kode)}</span>
+                    ${activeJadwal
+                      ? `<span class="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-black">✓ Tayang di Ujian Siswa • Token: ${escapeHtml(activeJadwal.token)}</span>`
+                      : `<span class="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-[10px] font-black">Belum Diterbitkan ke Siswa</span>`}
+                  </div>
+                  <h2 class="text-lg font-black text-[#263238] mt-0.5">${escapeHtml(activePaket.judul)}</h2>
                 </div>
                 <div class="flex flex-wrap gap-2">
+                  ${!activeJadwal ? `
+                    <button type="button" onclick="publishPaketToStudentExam('${activePaket.id}')"
+                      class="min-h-[40px] px-3.5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5">
+                      <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                      <span>Terbitkan ke Ujian Siswa</span>
+                    </button>
+                  ` : ''}
                   <button type="button" onclick="confirmDeletePaketSoal('${activePaket.id}')"
                     class="min-h-[40px] px-3.5 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black flex items-center gap-1.5">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
@@ -1776,6 +1794,42 @@
           ` : ''}
         </div>
       `;
+    }
+
+    function ensureActiveJadwalForPaket(pkt, silent = false) {
+      if (!pkt) return null;
+      let existing = state.jadwalUjian.find((j) => j.paketId === pkt.id);
+      if (existing) {
+        existing.status = 'Aktif';
+        return existing;
+      }
+      const token = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const newJadwal = {
+        id: 'jdw-' + Date.now() + '-' + Math.floor(Math.random() * 100),
+        namaUjian: pkt.judul,
+        paketId: pkt.id,
+        kelasId: pkt.kelasId,
+        tanggal: new Date().toISOString().slice(0, 10),
+        mulai: '07:30',
+        durasiMenit: 60,
+        token,
+        status: 'Aktif'
+      };
+      state.jadwalUjian.unshift(newJadwal);
+      if (!silent) {
+        showToast(`Paket "${pkt.judul}" otomatis tayang di ujian siswa (Token: ${token})!`, 'success');
+      }
+      return newJadwal;
+    }
+
+    function publishPaketToStudentExam(pktId) {
+      const pkt = findPaket(pktId);
+      if (!pkt) return;
+      const jdw = ensureActiveJadwalForPaket(pkt, true);
+      addLog(`Menerbitkan paket soal "${pkt.judul}" ke ujian siswa (Token: ${jdw.token}).`);
+      saveState();
+      render();
+      showToast(`Paket soal berhasil diterbitkan ke halaman ujian siswa! Token: ${jdw.token}`, 'success');
     }
 
     function selectPaketSoal(pktId) {
@@ -1873,7 +1927,7 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       const newId = 'pkt-' + Date.now();
-      state.paketSoal.unshift({
+      const newPaket = {
         id: newId,
         kode: 'PKT-' + String(Math.floor(100 + Math.random() * 900)),
         judul: String(fd.get('judul')),
@@ -1881,12 +1935,14 @@
         mapelId: String(fd.get('mapelId')),
         guruId: state.currentRole === 'guru' ? state.currentUserId : 'g-1',
         soal: []
-      });
+      };
+      state.paketSoal.unshift(newPaket);
+      const jdw = ensureActiveJadwalForPaket(newPaket, true);
       state.selectedPaketIdForSoal = newId;
       saveState();
       closeModal();
       render();
-      showToast('Paket soal baru berhasil dibuat.', 'success');
+      showToast(`Paket soal dibuat & otomatis tayang di ujian siswa (Token: ${jdw.token}).`, 'success');
     }
 
     function openAddSoalModal(pktId) {
@@ -1950,10 +2006,11 @@
         kunciIndex: Number(fd.get('kunciIndex')) || 0,
         gambar: ''
       });
+      ensureActiveJadwalForPaket(pkt, true);
       saveState();
       closeModal();
       render();
-      showToast('Butir soal ditambahkan ke paket.', 'success');
+      showToast('Butir soal ditambahkan ke paket & siap dikerjakan siswa.', 'success');
     }
 
     /* ======================== KONVERSI & GENERATE SOAL (IMAGE / PASTE / WORD) ======================== */
@@ -2685,10 +2742,21 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
     function importConvertedQuestionsToPaket() {
       const sel = document.getElementById('target-import-paket-select');
       const pktId = sel ? sel.value : state.selectedPaketIdForSoal;
-      const pkt = findPaket(pktId);
+      let pkt = findPaket(pktId);
       if (!pkt) {
-        showToast('Pilih paket soal tujuan terlebih dahulu.', 'warning');
-        return;
+        const allowedKelasIds = getAllowedKelasIdsForCurrentGuru();
+        const klsId = allowedKelasIds[0] || 'kls-1';
+        const newId = 'pkt-' + Date.now();
+        pkt = {
+          id: newId,
+          kode: 'PKT-' + String(Math.floor(100 + Math.random() * 900)),
+          judul: `Asesmen Digital ${findKelas(klsId)?.nama || 'Kelas'}`,
+          kelasId: klsId,
+          mapelId: state.mapel[0]?.id || 'mp-1',
+          guruId: state.currentRole === 'guru' ? state.currentUserId : 'g-1',
+          soal: []
+        };
+        state.paketSoal.unshift(pkt);
       }
       const list = state.konversiQueue.previewQuestions;
       if (!list.length) return;
@@ -2705,13 +2773,14 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
         });
       });
 
+      const jdw = ensureActiveJadwalForPaket(pkt, true);
       const count = list.length;
       state.konversiQueue.previewQuestions = [];
       state.selectedPaketIdForSoal = pkt.id;
-      addLog(`Menambahkan ${count} butir soal hasil konversi ke paket "${pkt.judul}".`);
+      addLog(`Menambahkan ${count} butir soal hasil konversi ke paket "${pkt.judul}" (Token Ujian: ${jdw.token}).`);
       saveState();
       navigateMenu('guru_paket');
-      showToast(`${count} butir soal berhasil dimasukkan ke paket "${pkt.judul}"!`, 'success');
+      showToast(`${count} butir soal masuk ke paket "${pkt.judul}" & siap diujikan ke siswa (Token: ${jdw.token})!`, 'success');
     }
 
     /* ======================== GURU JADWAL, PENILAIAN & BLOOM ======================== */
@@ -2761,19 +2830,34 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       }
       openModal(`
         <div class="space-y-4">
-          <h3 class="font-black text-base">Buat Jadwal & Token Ujian</h3>
+          <div class="flex items-center justify-between">
+            <h3 class="font-black text-base text-[#263238]">Buat Jadwal & Token Ujian</h3>
+            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-xl bg-slate-100 font-black">✕</button>
+          </div>
           <form onsubmit="submitCreateJadwal(event)" class="space-y-3">
-            <input name="namaUjian" required placeholder="Nama Sesi Ujian" class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold" />
-            <select name="paketId" class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold">
-              ${allowedPakets.map((p) => `<option value="${p.id}">${escapeHtml(p.judul)}</option>`).join('')}
-            </select>
-            <div class="grid grid-cols-2 gap-3">
-              <input name="durasiMenit" type="number" value="60" required class="px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold" />
-              <input name="token" value="${Math.random().toString(36).substring(2, 8).toUpperCase()}" required class="px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-mono font-black uppercase" />
+            <div>
+              <label class="block text-[11px] font-black text-slate-600 mb-1">Nama Sesi Ujian</label>
+              <input name="namaUjian" required placeholder="Contoh: Sumatif Tengah Semester Kelas 3" class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold" />
             </div>
-            <div class="flex justify-end gap-2">
+            <div>
+              <label class="block text-[11px] font-black text-slate-600 mb-1">Pilih Paket Soal</label>
+              <select name="paketId" class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold">
+                ${allowedPakets.map((p) => `<option value="${p.id}">${escapeHtml(p.judul)} (${escapeHtml(findKelas(p.kelasId)?.nama || '')})</option>`).join('')}
+              </select>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] font-black text-slate-600 mb-1">Durasi (Menit)</label>
+                <input name="durasiMenit" type="number" value="60" min="5" max="180" required class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-bold" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-black text-slate-600 mb-1">Token Ujian (Opsional)</label>
+                <input name="token" placeholder="Otomatis jika kosong" class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-xs font-mono font-bold uppercase" />
+              </div>
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
               <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-2xl bg-slate-100 text-xs font-black">Batal</button>
-              <button type="submit" class="px-4 py-2 rounded-2xl bg-[#FFB703] text-xs font-black">Simpan Jadwal</button>
+              <button type="submit" class="px-4 py-2 rounded-2xl bg-[#FFB703] text-[#263238] text-xs font-black">Simpan Jadwal</button>
             </div>
           </form>
         </div>
@@ -2783,63 +2867,96 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
     function submitCreateJadwal(e) {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const pkt = findPaket(String(fd.get('paketId')));
+      const pktId = String(fd.get('paketId') || '');
+      const pkt = findPaket(pktId);
+      if (!pkt) return;
+      const rawToken = String(fd.get('token') || '').trim().toUpperCase();
+      const token = rawToken || Math.random().toString(36).substring(2, 8).toUpperCase();
       state.jadwalUjian.unshift({
         id: 'jdw-' + Date.now(),
-        namaUjian: String(fd.get('namaUjian')),
-        paketId: pkt ? pkt.id : '',
-        kelasId: pkt ? pkt.kelasId : 'kls-1',
-        tanggal: '2026-12-04',
+        namaUjian: String(fd.get('namaUjian') || pkt.judul).trim(),
+        paketId: pkt.id,
+        kelasId: pkt.kelasId,
+        tanggal: new Date().toISOString().slice(0, 10),
         mulai: '07:30',
         durasiMenit: Number(fd.get('durasiMenit')) || 60,
-        token: String(fd.get('token')).toUpperCase(),
+        token,
         status: 'Aktif'
       });
+      addLog(`Membuat jadwal ujian "${fd.get('namaUjian')}" (Token: ${token}).`);
       saveState();
       closeModal();
       render();
-      showToast('Jadwal ujian aktif dibuat.', 'success');
+      showToast(`Jadwal ujian aktif dibuat dengan Token: ${token}`, 'success');
+    }
+
+    function getFilteredHasilUjianForCurrentRole() {
+      if (state.currentRole !== 'guru') return state.hasilUjian;
+      const allowedKelasIds = getAllowedKelasIdsForCurrentGuru();
+      const allowedPaketIds = new Set(
+        state.paketSoal.filter((p) => isPaketAllowedForCurrentGuru(p)).map((p) => p.id)
+      );
+      return state.hasilUjian.filter((r) => {
+        if (r.kelasId && allowedKelasIds.includes(r.kelasId)) return true;
+        if (r.paketId && allowedPaketIds.has(r.paketId)) return true;
+        const siswa = findSiswa(r.siswaId);
+        if (siswa && allowedKelasIds.includes(siswa.kelasId)) return true;
+        return false;
+      });
     }
 
     function renderGuruPenilaian() {
-      const results = state.hasilUjian;
+      const results = getFilteredHasilUjianForCurrentRole();
+      const guruInfo = state.currentRole === 'guru' ? findGuru(state.currentUserId) : null;
       return `
         <div class="space-y-5">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h1 class="text-xl font-black text-[#263238]">Penilaian & Rekap Nilai Ujian</h1>
-              <p class="text-xs text-slate-500">Daftar nilai otomatis peserta didik yang telah menyelesaikan asesmen CBT.</p>
+              <p class="text-xs text-slate-500">
+                ${guruInfo
+                  ? `Hasil asesmen otomatis peserta didik khusus kelas ampuan Anda (${escapeHtml(guruInfo.guruKelas.toUpperCase())}).`
+                  : 'Daftar nilai otomatis peserta didik yang telah menyelesaikan asesmen CBT.'}
+              </p>
             </div>
-            <button type="button" onclick="exportNilaiCsv()" class="px-4 py-2 rounded-2xl bg-[#263238] text-white text-xs font-black">
+            <button type="button" onclick="exportNilaiCsv()" class="px-4 py-2 rounded-2xl bg-[#263238] text-white text-xs font-black self-start">
               Ekspor CSV Nilai
             </button>
           </div>
           ${results.length === 0 ? `
             <div class="p-8 rounded-3xl bg-white border border-slate-200 text-center text-xs text-slate-500">
-              Belum ada peserta didik yang mengumpulkan jawaban ujian.
+              Belum ada peserta didik di kelas Anda yang mengumpulkan jawaban ujian.
             </div>
           ` : `
             <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-50 border-b border-slate-200 font-black uppercase text-[11px] text-slate-500">
-                  <tr>
-                    <th class="px-4 py-3">Nama Siswa</th>
-                    <th class="px-4 py-3">Ujian</th>
-                    <th class="px-4 py-3">Benar</th>
-                    <th class="px-4 py-3">Nilai Akhir</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${results.map((r) => `
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 border-b border-slate-200 font-black uppercase text-[11px] text-slate-500">
                     <tr>
-                      <td class="px-4 py-3 font-extrabold text-[#263238]">${escapeHtml(r.siswaNama)}</td>
-                      <td class="px-4 py-3 text-slate-600">${escapeHtml(r.ujianNama)}</td>
-                      <td class="px-4 py-3 font-bold">${r.benar} / ${r.total}</td>
-                      <td class="px-4 py-3"><span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-900 font-black">${r.skor}</span></td>
+                      <th class="px-4 py-3">Nama Siswa</th>
+                      <th class="px-4 py-3">Kelas</th>
+                      <th class="px-4 py-3">Ujian</th>
+                      <th class="px-4 py-3">Benar</th>
+                      <th class="px-4 py-3">Nilai Akhir</th>
                     </tr>
-                  `).join('')}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${results.map((r) => {
+                      const siswaObj = findSiswa(r.siswaId);
+                      const klsObj = findKelas(r.kelasId || siswaObj?.kelasId);
+                      return `
+                        <tr>
+                          <td class="px-4 py-3 font-extrabold text-[#263238]">${escapeHtml(r.siswaNama)}</td>
+                          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 font-black text-[10px]">${escapeHtml(klsObj?.nama || '-')}</span></td>
+                          <td class="px-4 py-3 text-slate-600">${escapeHtml(r.ujianNama)}</td>
+                          <td class="px-4 py-3 font-bold">${r.benar} / ${r.total}</td>
+                          <td class="px-4 py-3"><span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-900 font-black">${r.skor}</span></td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
             </div>
           `}
         </div>
@@ -2847,8 +2964,17 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
     }
 
     function exportNilaiCsv() {
-      const header = 'Nama Siswa,Ujian,Benar,Total Soal,Skor\n';
-      const rows = state.hasilUjian.map((r) => `"${r.siswaNama}","${r.ujianNama}",${r.benar},${r.total},${r.skor}`).join('\n');
+      const results = getFilteredHasilUjianForCurrentRole();
+      if (results.length === 0) {
+        showToast('Belum ada data nilai untuk diekspor.', 'warning');
+        return;
+      }
+      const header = 'Nama Siswa,Kelas,Ujian,Benar,Total Soal,Skor\n';
+      const rows = results.map((r) => {
+        const siswaObj = findSiswa(r.siswaId);
+        const klsName = findKelas(r.kelasId || siswaObj?.kelasId)?.nama || '-';
+        return `"${r.siswaNama}","${klsName}","${r.ujianNama}",${r.benar},${r.total},${r.skor}`;
+      }).join('\n');
       const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2896,7 +3022,17 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
         return renderActiveExamInterface();
       }
       const siswa = findSiswa(state.currentUserId);
-      const jadwals = state.jadwalUjian.filter((j) => !siswa || j.kelasId === siswa.kelasId || state.jadwalUjian.length === 1);
+
+      // Pastikan setiap paket soal yang sudah dibuat guru dan belum punya jadwal otomatis memiliki sesi aktif
+      state.paketSoal.forEach((pkt) => {
+        if (pkt.soal && pkt.soal.length > 0 && !state.jadwalUjian.some((j) => j.paketId === pkt.id)) {
+          ensureActiveJadwalForPaket(pkt, true);
+        }
+      });
+
+      const activeJadwals = state.jadwalUjian.filter((j) => j.status === 'Aktif' && findPaket(j.paketId));
+      const classJadwals = siswa ? activeJadwals.filter((j) => j.kelasId === siswa.kelasId) : activeJadwals;
+      const jadwals = classJadwals.length > 0 ? classJadwals : activeJadwals;
 
       return `
         <div class="space-y-5">
@@ -2912,31 +3048,42 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
             </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            ${jadwals.map((j) => {
-              const pkt = findPaket(j.paketId);
-              return `
-                <div class="p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
-                  <div class="flex items-center justify-between">
-                    <span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">${escapeHtml(j.status)}</span>
-                    <span class="text-xs font-extrabold text-slate-500">${j.durasiMenit} Menit • ${pkt?.soal.length || 0} Soal</span>
+          ${jadwals.length === 0 ? `
+            <div class="p-8 rounded-3xl bg-white border border-slate-200 text-center space-y-2">
+              <div class="font-black text-sm text-[#263238]">Belum Ada Sesi Ujian Aktif</div>
+              <p class="text-xs text-slate-500">Silakan hubungi Guru Kelas Anda untuk mengaktifkan paket soal ujian.</p>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${jadwals.map((j) => {
+                const pkt = findPaket(j.paketId);
+                const kls = findKelas(j.kelasId);
+                return `
+                  <div class="p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5">
+                        <span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">${escapeHtml(j.status)}</span>
+                        ${kls ? `<span class="px-2 py-1 rounded-xl bg-amber-100 text-amber-900 text-[10px] font-black">${escapeHtml(kls.nama)}</span>` : ''}
+                      </div>
+                      <span class="text-xs font-extrabold text-slate-500">${j.durasiMenit} Menit • ${pkt?.soal.length || 0} Soal</span>
+                    </div>
+                    <div>
+                      <h2 class="font-black text-base text-[#263238]">${escapeHtml(j.namaUjian)}</h2>
+                      <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(pkt?.judul || '')}</p>
+                    </div>
+                    <div class="flex gap-2">
+                      <input id="token-input-${j.id}" type="text" placeholder="Masukkan Token (${escapeHtml(j.token)})"
+                        class="flex-1 min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-300 text-xs font-mono font-black uppercase" />
+                      <button type="button" onclick="startExamWithToken('${j.id}')"
+                        class="min-h-[44px] px-4 py-2 rounded-2xl bg-[#FFB703] hover:bg-amber-400 text-[#263238] text-xs font-black shrink-0">
+                        Mulai Ujian
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <h2 class="font-black text-base text-[#263238]">${escapeHtml(j.namaUjian)}</h2>
-                    <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(pkt?.judul || '')}</p>
-                  </div>
-                  <div class="flex gap-2">
-                    <input id="token-input-${j.id}" type="text" placeholder="Masukkan Token (${escapeHtml(j.token)})"
-                      class="flex-1 min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-300 text-xs font-mono font-black uppercase" />
-                    <button type="button" onclick="startExamWithToken('${j.id}')"
-                      class="min-h-[44px] px-4 py-2 rounded-2xl bg-[#FFB703] hover:bg-amber-400 text-[#263238] text-xs font-black shrink-0">
-                      Mulai Ujian
-                    </button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
+                `;
+              }).join('')}
+            </div>
+          `}
         </div>
       `;
     }
@@ -2945,6 +3092,10 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       const jdw = findJadwal(jadwalId);
       const pkt = jdw ? findPaket(jdw.paketId) : null;
       if (!jdw || !pkt) return;
+      if (!pkt.soal || pkt.soal.length === 0) {
+        showToast('Paket soal ini masih kosong (0 butir soal). Minta Guru Kelas menambahkan soal terlebih dahulu.', 'warning');
+        return;
+      }
       const inp = document.getElementById(`token-input-${jadwalId}`);
       const entered = String(inp?.value || '').trim().toUpperCase();
       if (entered && entered !== jdw.token.toUpperCase()) {
@@ -3112,15 +3263,21 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
         });
       }
       const skor = total > 0 ? Math.round((benar / total) * 100) : 0;
+      const kelasId = siswa?.kelasId || jdw?.kelasId || pkt?.kelasId || '';
 
       state.hasilUjian.unshift({
         id: 'hsl-' + Date.now(),
         siswaId: siswa?.id || '',
         siswaNama: siswa?.nama || 'Siswa',
+        kelasId,
+        paketId: pkt?.id || '',
+        jadwalId: jdw?.id || '',
+        guruId: pkt?.guruId || '',
         ujianNama: jdw?.namaUjian || pkt?.judul || 'Ujian CBT',
         benar,
         total,
-        skor
+        skor,
+        waktuSelesai: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
       });
 
       state.activeExamSession = null;
@@ -3239,3 +3396,4 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
   </script>
 </body>
 </html>
+```
