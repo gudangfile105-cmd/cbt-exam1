@@ -80,6 +80,23 @@
       ev.preventDefault();
     });
 
+    function resolveEffectiveGeminiApiKey() {
+      const saved = String(state?.customGeminiApiKey || '').trim();
+      if (saved) return saved;
+      if (typeof window !== 'undefined' && typeof window.GEMINI_API_KEY === 'string' && window.GEMINI_API_KEY.trim()) {
+        return window.GEMINI_API_KEY.trim();
+      }
+      const metaEl = document.querySelector('meta[name="gemini-api-key"]');
+      if (metaEl && metaEl.getAttribute('content')?.trim()) {
+        return metaEl.getAttribute('content').trim();
+      }
+      try {
+        const urlParamKey = new URLSearchParams(window.location.search).get('gemini_key');
+        if (urlParamKey && urlParamKey.trim()) return urlParamKey.trim();
+      } catch (_) {}
+      return '';
+    }
+
     const ADMIN_PASSWORD = 'admin123';
 
     const DEFAULT_GURU_LIST = [
@@ -1927,20 +1944,20 @@
     function renderGuruKonversiSoal() {
       const qState = state.konversiQueue;
       const allowedPakets = state.paketSoal.filter((p) => isPaketAllowedForCurrentGuru(p));
-      const hasCustomKey = Boolean(String(state.customGeminiApiKey || '').trim());
+      const hasCustomKey = Boolean(resolveEffectiveGeminiApiKey());
 
       return `
         <div class="space-y-6">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h1 class="text-xl font-black text-[#263238]">Generate & Konversi Soal dari Gambar / Word</h1>
-              <p class="text-xs text-slate-500">Tempel screenshot (Ctrl+V), unggah foto soal, atau unggah dokumen Word (.docx) untuk diekstrak otomatis beserta kunci jawaban.</p>
+              <p class="text-xs text-slate-500">Tempel screenshot (Ctrl+V), unggah foto soal, atau unggah dokumen Word (.docx) untuk diekstrak otomatis beserta capture gambar soal & kunci jawaban.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button type="button" onclick="openGeminiApiKeyModal()"
                 class="px-3.5 py-2.5 rounded-2xl ${hasCustomKey ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-100 text-amber-900 border border-amber-300'} text-xs font-black flex items-center gap-1.5">
                 <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
-                <span>${hasCustomKey ? 'API Key Aktif ✓' : 'Atur API Key Vercel'}</span>
+                <span>${hasCustomKey ? 'API Key AI Aktif ✓' : 'Atur API Key Vercel (Opsional)'}</span>
               </button>
               <button type="button" onclick="navigateMenu('guru_paket')" class="px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-xs font-black">
                 ← Kembali ke Paket Soal
@@ -2146,6 +2163,108 @@
       });
     }
 
+    function detectAndCropIllustrationFromImage(baseDataUrl, questionIndex = 0, totalQuestions = 1) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const scale = Math.min(1, 600 / Math.max(img.width, img.height));
+            const w = Math.max(32, Math.round(img.width * scale));
+            const h = Math.max(32, Math.round(img.height * scale));
+            const scanCanvas = document.createElement('canvas');
+            scanCanvas.width = w;
+            scanCanvas.height = h;
+            const sCtx = scanCanvas.getContext('2d');
+            sCtx.drawImage(img, 0, 0, w, h);
+            const pixels = sCtx.getImageData(0, 0, w, h).data;
+
+            const sliceTop = totalQuestions > 1 ? Math.floor((questionIndex / totalQuestions) * h) : 0;
+            const sliceBottom = totalQuestions > 1 ? Math.min(h, Math.ceil(((questionIndex + 1) / totalQuestions) * h)) : h;
+
+            const visited = new Uint8Array(w * h);
+            let bestBox = null;
+            let bestScore = 0;
+
+            const isInk = (x, y) => {
+              const i = (y * w + x) * 4;
+              const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              const sat = Math.max(r, g, b) - Math.min(r, g, b);
+              return lum < 232 || sat > 28;
+            };
+
+            const stackX = new Int32Array(w * h);
+            const stackY = new Int32Array(w * h);
+
+            for (let y = sliceTop; y < sliceBottom; y += 2) {
+              for (let x = 2; x < w - 2; x += 2) {
+                const idx = y * w + x;
+                if (visited[idx] || !isInk(x, y)) continue;
+                let top = 0;
+                stackX[top] = x;
+                stackY[top] = y;
+                top++;
+                visited[idx] = 1;
+
+                let minX = x, maxX = x, minY = y, maxY = y, count = 0;
+                while (top > 0) {
+                  top--;
+                  const cx = stackX[top];
+                  const cy = stackY[top];
+                  count++;
+                  if (cx < minX) minX = cx;
+                  if (cx > maxX) maxX = cx;
+                  if (cy < minY) minY = cy;
+                  if (cy > maxY) maxY = cy;
+
+                  for (let dy = -3; dy <= 3; dy += 3) {
+                    const ny = cy + dy;
+                    if (ny < sliceTop || ny >= sliceBottom) continue;
+                    for (let dx = -3; dx <= 3; dx += 3) {
+                      const nx = cx + dx;
+                      if (nx < 0 || nx >= w) continue;
+                      const nIdx = ny * w + nx;
+                      if (!visited[nIdx] && isInk(nx, ny)) {
+                        visited[nIdx] = 1;
+                        stackX[top] = nx;
+                        stackY[top] = ny;
+                        top++;
+                      }
+                    }
+                  }
+                }
+
+                const bw = maxX - minX;
+                const bh = maxY - minY;
+                if (bw >= w * 0.14 && bh >= h * 0.10 && bh <= h * 0.78 && count >= 18) {
+                  const score = bw * bh;
+                  if (score > bestScore) {
+                    bestScore = score;
+                    bestBox = [
+                      Math.max(0, Math.round(((minY - 8) / h) * 1000)),
+                      Math.max(0, Math.round(((minX - 8) / w) * 1000)),
+                      Math.min(1000, Math.round(((maxY + 8) / h) * 1000)),
+                      Math.min(1000, Math.round(((maxX + 8) / w) * 1000))
+                    ];
+                  }
+                }
+              }
+            }
+
+            if (bestBox) {
+              cropImageRegionToDataUrl(baseDataUrl, bestBox).then((cropped) => resolve(cropped || baseDataUrl));
+            } else {
+              resolve(baseDataUrl);
+            }
+          } catch (_) {
+            resolve(baseDataUrl);
+          }
+        };
+        img.onerror = () => resolve(baseDataUrl);
+        img.src = baseDataUrl;
+      });
+    }
+
     async function appendImageFileToQueue(file) {
       return new Promise((resolve) => {
         const reader = new FileReader();
@@ -2284,7 +2403,7 @@
     }
 
     async function callGeminiDeepQuestionExtractor(combinedText, imageDataUrls, wordEmbeddedImages) {
-      const apiKey = String(state.customGeminiApiKey || '').trim();
+      const apiKey = resolveEffectiveGeminiApiKey();
       const modelsToTry = ['gemini-3-flash-preview', 'gemini-2.5-flash'];
 
       const parts = [
@@ -2346,7 +2465,9 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       const delays = [800, 1600];
 
       for (const modelName of modelsToTry) {
-        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const apiUrl = apiKey
+          ? `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
         for (let attempt = 0; attempt <= delays.length; attempt++) {
           try {
             const resp = await fetch(apiUrl, {
@@ -2412,6 +2533,11 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
           .replace(/\[\/?WORD_TABLE\]/g, '')
           .replace(/\[\/?TABEL SOAL\]/g, '')
           .trim();
+
+        if (!attachedImg && shouldAttachImage && imageDataUrls.length > 0) {
+          const fallbackSrc = imageDataUrls[Math.min(mappedResults.length, imageDataUrls.length - 1)];
+          attachedImg = await detectAndCropIllustrationFromImage(fallbackSrc, mappedResults.length, parsedList.length);
+        }
 
         let resolvedIndex = typeof item.kunciIndex === 'number' ? item.kunciIndex : -1;
         const huruf = String(item.kunciHuruf || '').trim().toUpperCase();
@@ -2487,15 +2613,31 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
 
         finalQuestions = parseStructuredQuestionsFromText(ocrCombinedText, wordEmbeddedImages);
 
+        if (finalQuestions.length > 0 && imageDataUrls.length > 0) {
+          for (let qIdx = 0; qIdx < finalQuestions.length; qIdx++) {
+            const fq = finalQuestions[qIdx];
+            const needsVisual = /(perhatikan gambar|gambar di atas|gambar di samping|gambar berikut|bangun berikut|diagram berikut|grafik berikut|peta berikut|ilustrasi berikut|tabel berikut)/i.test(fq.pertanyaan);
+            if (!fq.gambar && needsVisual) {
+              const srcImg = imageDataUrls[Math.min(qIdx, imageDataUrls.length - 1)];
+              fq.gambar = await detectAndCropIllustrationFromImage(srcImg, qIdx, finalQuestions.length);
+            }
+          }
+        }
+
         if (finalQuestions.length === 0 && imageDataUrls.length > 0) {
-          finalQuestions = imageDataUrls.map((imgUrl, idx) => ({
-            tipe: 'pg_tunggal',
-            bloom: 'C3 (Menerapkan)',
-            pertanyaan: `Perhatikan gambar soal #${idx + 1} di atas dengan saksama. Pilihlah jawaban yang paling tepat berdasarkan ilustrasi tersebut!`,
-            opsi: ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D'],
-            kunciIndex: 1,
-            gambar: imgUrl
-          }));
+          finalQuestions = await Promise.all(
+            imageDataUrls.map(async (imgUrl, idx) => {
+              const croppedFigure = await detectAndCropIllustrationFromImage(imgUrl, idx, imageDataUrls.length);
+              return {
+                tipe: 'pg_tunggal',
+                bloom: 'C3 (Menerapkan)',
+                pertanyaan: `Perhatikan gambar soal #${idx + 1} di atas dengan saksama. Pilihlah jawaban yang paling tepat berdasarkan ilustrasi tersebut!`,
+                opsi: ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D'],
+                kunciIndex: 1,
+                gambar: croppedFigure || imgUrl
+              };
+            })
+          );
         }
       }
 
@@ -2511,13 +2653,13 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       render();
 
       if (finalQuestions.length > 0) {
-        if (usedFallbackOcr && !String(state.customGeminiApiKey || '').trim()) {
+        if (usedFallbackOcr && !resolveEffectiveGeminiApiKey()) {
           showToast(
-            `Berhasil mengekstrak ${finalQuestions.length} soal via OCR lokal. Klik "Atur API Key Vercel" di kanan atas untuk akurasi AI penuh!`,
-            'warning'
+            `Berhasil mengekstrak ${finalQuestions.length} soal beserta capture gambarnya! (Isi "Atur API Key Vercel" di kanan atas bila ingin mode AI Cloud).`,
+            'success'
           );
         } else {
-          showToast(`Berhasil mengekstrak ${finalQuestions.length} butir soal beserta kunci jawaban terverifikasi!`, 'success');
+          showToast(`Berhasil mengekstrak ${finalQuestions.length} butir soal beserta capture gambar & kunci jawaban!`, 'success');
         }
       } else {
         showToast('Tidak ditemukan pola soal yang terbaca. Pastikan gambar/dokumen jelas.', 'warning');
@@ -3005,6 +3147,12 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
     }
 
     /* ======================== EXAM SHIELD LISTENER & MAIN RENDER ======================== */
+    document.addEventListener('paste', (e) => {
+      if (state.isLoggedIn && state.currentRole === 'guru' && state.activeMenu === 'guru_konversi') {
+        handlePasteImageZone(e);
+      }
+    });
+
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && state.isLoggedIn && state.currentRole === 'siswa' && state.activeExamSession) {
         const siswa = findSiswa(state.currentUserId);
