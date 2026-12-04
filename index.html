@@ -708,12 +708,55 @@
       state.loginSiswaSearchQuery = val;
       state.loginSiswaDropdownOpen = true;
       state.loginUserIdDraft = '';
-      render();
-      const inp = document.getElementById('login-siswa-search-input');
-      if (inp) {
-        inp.focus();
-        inp.setSelectionRange(val.length, val.length);
+      updateLoginSiswaDropdownDom();
+    }
+
+    function getFilteredLoginSiswaList() {
+      const q = state.loginSiswaSearchQuery.trim().toLowerCase();
+      return state.siswa.filter((s) => {
+        if (!q) return true;
+        const klsName = (findKelas(s.kelasId)?.nama || '').toLowerCase();
+        return s.nama.toLowerCase().includes(q) || s.nisn.toLowerCase().includes(q) || klsName.includes(q);
+      }).slice(0, 15);
+    }
+
+    function renderLoginSiswaDropdownItemsHtml(matchedSiswa) {
+      if (matchedSiswa.length === 0) {
+        return `<div class="p-3 text-xs text-slate-500 text-center font-semibold">Nama siswa tidak ditemukan.</div>`;
       }
+      return matchedSiswa.map((s) => {
+        const kls = findKelas(s.kelasId);
+        return `
+          <button type="button" onclick="pickLoginSiswaCandidate('${s.id}')"
+            class="w-full text-left px-3.5 py-2.5 hover:bg-amber-50 active:bg-amber-100 transition-colors flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-extrabold text-[#263238]">${escapeHtml(s.nama)}</div>
+              <div class="text-[11px] text-slate-500 font-semibold">NISN: ${escapeHtml(s.nisn)}</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 text-[10px] font-black shrink-0">
+              ${escapeHtml(kls ? kls.nama : '')}
+            </span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function updateLoginSiswaDropdownDom() {
+      const box = document.getElementById('login-siswa-dropdown-box');
+      const badge = document.getElementById('login-siswa-confirmed-badge');
+      if (badge) {
+        badge.style.display = state.loginUserIdDraft ? 'flex' : 'none';
+      }
+      if (!box) {
+        render();
+        return;
+      }
+      if (!state.loginSiswaDropdownOpen) {
+        box.classList.add('hidden');
+        return;
+      }
+      box.classList.remove('hidden');
+      box.innerHTML = renderLoginSiswaDropdownItemsHtml(getFilteredLoginSiswaList());
     }
 
     function pickLoginSiswaCandidate(siswaId) {
@@ -803,14 +846,7 @@
     /* ======================== LOGIN SCREEN ======================== */
     function renderLoginScreen() {
       const role = state.loginRoleDraft;
-      const q = state.loginSiswaSearchQuery.trim().toLowerCase();
-      const matchedSiswa = role === 'siswa'
-        ? state.siswa.filter((s) => {
-            if (!q) return true;
-            const klsName = (findKelas(s.kelasId)?.nama || '').toLowerCase();
-            return s.nama.toLowerCase().includes(q) || s.nisn.toLowerCase().includes(q) || klsName.includes(q);
-          }).slice(0, 12)
-        : [];
+      const matchedSiswa = role === 'siswa' ? getFilteredLoginSiswaList() : [];
 
       const selectedGuru = role === 'guru' ? findGuru(state.loginUserIdDraft) : null;
 
@@ -894,41 +930,21 @@
                 <div class="relative">
                   <label class="block text-[11px] font-black uppercase tracking-wider text-slate-500 mb-2">2. Ketik Nama / NISN Siswa</label>
                   <div class="relative">
-                    <input id="login-siswa-search-input" type="text" autocomplete="off"
+                    <input id="login-siswa-search-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
                       value="${escapeHtml(state.loginSiswaSearchQuery)}"
-                      onfocus="state.loginSiswaDropdownOpen = true; render(); setTimeout(()=>{const el=document.getElementById('login-siswa-search-input'); if(el){el.focus(); el.setSelectionRange(el.value.length, el.value.length);}}, 0);"
+                      onfocus="state.loginSiswaDropdownOpen = true; updateLoginSiswaDropdownDom();"
                       oninput="handleLoginSiswaSearchInput(this.value)"
                       placeholder="Ketik nama Anda (misal: ADILA, ADHIKA, ADITYA)..."
-                      class="w-full min-h-[46px] pl-10 pr-4 py-3 rounded-2xl border border-amber-300 bg-white focus:border-[#FFB703] focus:outline-none text-xs font-bold text-[#263238]" />
-                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                      class="w-full min-h-[46px] pl-10 pr-4 py-3 rounded-2xl border border-amber-300 bg-white focus:border-[#FFB703] focus:outline-none text-sm sm:text-xs font-bold text-[#263238]" />
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
                   </div>
-                  ${state.loginSiswaDropdownOpen ? `
-                    <div class="mt-1.5 max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
-                      ${matchedSiswa.length === 0 ? `
-                        <div class="p-3 text-xs text-slate-500 text-center font-semibold">Nama siswa tidak ditemukan.</div>
-                      ` : matchedSiswa.map((s) => {
-                        const kls = findKelas(s.kelasId);
-                        return `
-                          <button type="button" onclick="pickLoginSiswaCandidate('${s.id}')"
-                            class="w-full text-left px-3.5 py-2.5 hover:bg-amber-50 transition-colors flex items-center justify-between gap-2">
-                            <div>
-                              <div class="text-xs font-extrabold text-[#263238]">${escapeHtml(s.nama)}</div>
-                              <div class="text-[11px] text-slate-500 font-semibold">NISN: ${escapeHtml(s.nisn)}</div>
-                            </div>
-                            <span class="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 text-[10px] font-black shrink-0">
-                              ${escapeHtml(kls ? kls.nama : '')}
-                            </span>
-                          </button>
-                        `;
-                      }).join('')}
-                    </div>
-                  ` : ''}
-                  ${state.loginUserIdDraft ? `
-                    <div class="mt-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
-                      <i data-lucide="check-circle-2" class="w-3.5 h-3.5 shrink-0"></i>
-                      <span>Akun terkonfirmasi siap masuk ujian.</span>
-                    </div>
-                  ` : ''}
+                  <div id="login-siswa-dropdown-box" class="${state.loginSiswaDropdownOpen ? '' : 'hidden'} mt-1.5 max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
+                    ${renderLoginSiswaDropdownItemsHtml(matchedSiswa)}
+                  </div>
+                  <div id="login-siswa-confirmed-badge" style="display:${state.loginUserIdDraft ? 'flex' : 'none'}" class="mt-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800 items-center gap-1.5">
+                    <i data-lucide="check-circle-2" class="w-3.5 h-3.5 shrink-0"></i>
+                    <span>Akun terkonfirmasi siap masuk ujian.</span>
+                  </div>
                 </div>
               ` : ''}
 
