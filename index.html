@@ -62,8 +62,8 @@
 
     const STORAGE_KEY = 'cbt_exam_shield_state_v7';
     const GEMINI_KEY_STORAGE = 'cbt_gemini_api_key_v1';
-    const CLOUD_SYNC_BUCKET = 'cbt_exam_shield_sdn_ngadiboyo_v2';
-    const JSONBLOB_SYNC_URL = 'https://jsonblob.com/api/jsonBlob/1314382947261497344';
+    const FIREBASE_RTDB_URL = 'https://cbt-exam-shield-sdn-default-rtdb.firebaseio.com/ngadiboyo_cbt_v1.json';
+    const KVDB_FALLBACK_URL = 'https://kvdb.io/8xP4nQ9vL2mR7wK5tJ3zB1/sdn_ngadiboyo_cbt_v1';
 
     // =========================================================================
     // 2. DATA MASTER GURU & 145 SISWA (KELAS 1 - 6)
@@ -348,6 +348,7 @@
     let examTimerInterval = null;
     let lastCloudHash = '';
     let cloudPollInterval = null;
+    let cloudSyncStatusText = 'Menghubungkan Cloud...';
 
     function loadState() {
       const base = createInitialState();
@@ -509,24 +510,24 @@
         if (!state.ui.activeExam) {
           await pullFromRestCloud();
         }
-      }, 3500);
+      }, 2500);
     }
 
     async function pullFromRestCloud() {
-      const endpoints = [
-        { url: JSONBLOB_SYNC_URL, mode: 'json' },
-        { url: `https://kvdb.io/A2k9mP7xLqR4vN8wTzY1Bc/${CLOUD_SYNC_BUCKET}`, mode: 'text' }
-      ];
-      for (const ep of endpoints) {
+      const endpoints = [FIREBASE_RTDB_URL, KVDB_FALLBACK_URL];
+      for (const url of endpoints) {
         try {
-          const res = await fetch(ep.url, {
+          const sep = url.includes('?') ? '&' : '?';
+          const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
             method: 'GET',
             headers: { 'Accept': 'application/json' },
             cache: 'no-store'
           });
           if (!res.ok) continue;
           const text = await res.text();
-          if (!text || text === lastCloudHash) return;
+          if (!text || text === 'null') continue;
+          cloudSyncStatusText = 'Cloud Tersinkron';
+          if (text === lastCloudHash) return;
           const data = JSON.parse(text);
           if (data && (Array.isArray(data.paketSoal) || Array.isArray(data.jadwalUjian))) {
             lastCloudHash = text;
@@ -566,33 +567,42 @@
 
       const serialized = JSON.stringify(compactPayload);
       lastCloudHash = serialized;
+      let pushedOk = false;
 
       try {
-        await fetch(JSONBLOB_SYNC_URL, {
+        const r1 = await fetch(FIREBASE_RTDB_URL, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: serialized
         });
+        if (r1.ok) pushedOk = true;
       } catch (_) {}
 
       try {
-        await fetch(`https://kvdb.io/A2k9mP7xLqR4vN8wTzY1Bc/${CLOUD_SYNC_BUCKET}`, {
+        const r2 = await fetch(KVDB_FALLBACK_URL, {
           method: 'POST',
           body: serialized
         });
+        if (r2.ok) pushedOk = true;
       } catch (_) {}
+
+      cloudSyncStatusText = pushedOk ? 'Cloud Tersinkron' : 'Mode Lokal (Cek Internet)';
+      return pushedOk;
     }
 
     async function forceManualCloudSync() {
       showToast('Menyinkronkan data paket soal & nilai terbaru...', 'info');
-      await pushToCloudAuto({
+      const ok = await pushToCloudAuto({
         paketSoal: state.paketSoal,
         jadwalUjian: state.jadwalUjian,
         hasilUjian: state.hasilUjian
       });
       await pullFromRestCloud();
       render();
-      showToast('Sinkronisasi lintas perangkat selesai!', 'success');
+      showToast(
+        ok ? 'Sinkronisasi cloud berhasil! Data siap di semua perangkat.' : 'Sinkronisasi lokal selesai. Pastikan koneksi internet aktif.',
+        ok ? 'success' : 'warning'
+      );
     }
 
     // =========================================================================
@@ -838,6 +848,24 @@
       }
       paket.status = 'Terbit';
       saveState(true);
+    }
+
+    async function publishPaketToCloudNow(paketId) {
+      const pkt = state.paketSoal.find(x => x.id === paketId);
+      if (!pkt) return;
+      ensureActiveJadwalForPaket(pkt);
+      const ok = await pushToCloudAuto({
+        paketSoal: state.paketSoal,
+        jadwalUjian: state.jadwalUjian,
+        hasilUjian: state.hasilUjian
+      });
+      render();
+      showToast(
+        ok
+          ? `Paket "${pkt.judul}" berhasil diterbitkan ke Cloud & siap muncul di HP siswa Kelas ${pkt.kelas}!`
+          : `Paket disimpan lokal, namun gagal terhubung ke internet cloud.`,
+        ok ? 'success' : 'error'
+      );
     }
 
     function openCreatePaketModal() {
@@ -1876,7 +1904,7 @@
                         <p class="text-xs text-slate-500 mt-0.5">Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}</p>
                       </div>
                       <div class="flex flex-wrap gap-2">
-                        <button onclick="ensureActiveJadwalForPaket(state.paketSoal.find(x=>x.id==='${escapeHtml(activePaket.id)}')); showToast('Paket soal disinkronkan ke siswa Kelas ${escapeHtml(guru.kelas)}!', 'success');"
+                        <button onclick="publishPaketToCloudNow('${escapeHtml(activePaket.id)}')"
                           class="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
                           Terbitkan ke Siswa Kelas ${escapeHtml(guru.kelas)}
                         </button>
