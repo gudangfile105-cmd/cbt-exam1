@@ -69,6 +69,151 @@
   <div id="modal-root"></div>
   <div id="toast-root" class="fixed bottom-16 sm:bottom-4 right-3 left-3 sm:left-auto z-[9999] flex flex-col gap-2 sm:max-w-sm pointer-events-none"></div>
 
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, deleteDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    window.__CBT_CLOUD__ = {
+      ready: false,
+      user: null,
+      db: null,
+      appId: typeof __app_id !== 'undefined' ? __app_id : 'cbt-exam-shield-default',
+      syncPaket: async () => {},
+      deletePaket: async () => {},
+      syncJadwal: async () => {},
+      deleteJadwal: async () => {},
+      syncHasil: async () => {},
+      syncSiswaShield: async () => {}
+    };
+
+    async function initCloudSync() {
+      try {
+        if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
+        const firebaseConfig = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = window.__CBT_CLOUD__.appId;
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+
+        const user = auth.currentUser;
+        if (!user) return;
+
+        window.__CBT_CLOUD__.ready = true;
+        window.__CBT_CLOUD__.user = user;
+        window.__CBT_CLOUD__.db = db;
+
+        // 1. Sinkronisasi Real-Time Paket Soal lintas perangkat/IP
+        const paketCol = collection(db, 'artifacts', appId, 'public', 'data', 'cbt_paket_soal');
+        onSnapshot(
+          paketCol,
+          (snap) => {
+            if (typeof window.__onCloudPaketSnapshot === 'function') {
+              const items = [];
+              snap.forEach((d) => items.push(d.data()));
+              window.__onCloudPaketSnapshot(items);
+            }
+          },
+          (err) => console.warn('Cloud Paket Listener:', err)
+        );
+
+        // 2. Sinkronisasi Real-Time Jadwal & Token Ujian lintas perangkat/IP
+        const jadwalCol = collection(db, 'artifacts', appId, 'public', 'data', 'cbt_jadwal_ujian');
+        onSnapshot(
+          jadwalCol,
+          (snap) => {
+            if (typeof window.__onCloudJadwalSnapshot === 'function') {
+              const items = [];
+              snap.forEach((d) => items.push(d.data()));
+              window.__onCloudJadwalSnapshot(items);
+            }
+          },
+          (err) => console.warn('Cloud Jadwal Listener:', err)
+        );
+
+        // 3. Sinkronisasi Real-Time Hasil Ujian Siswa -> Guru Kelas lintas perangkat/IP
+        const hasilCol = collection(db, 'artifacts', appId, 'public', 'data', 'cbt_hasil_ujian');
+        onSnapshot(
+          hasilCol,
+          (snap) => {
+            if (typeof window.__onCloudHasilSnapshot === 'function') {
+              const items = [];
+              snap.forEach((d) => items.push(d.data()));
+              window.__onCloudHasilSnapshot(items);
+            }
+          },
+          (err) => console.warn('Cloud Hasil Listener:', err)
+        );
+
+        // 4. Sinkronisasi Status Shield Siswa lintas perangkat
+        const shieldCol = collection(db, 'artifacts', appId, 'public', 'data', 'cbt_siswa_shield');
+        onSnapshot(
+          shieldCol,
+          (snap) => {
+            if (typeof window.__onCloudShieldSnapshot === 'function') {
+              const items = [];
+              snap.forEach((d) => items.push(d.data()));
+              window.__onCloudShieldSnapshot(items);
+            }
+          },
+          (err) => console.warn('Cloud Shield Listener:', err)
+        );
+
+        window.__CBT_CLOUD__.syncPaket = async (pkt) => {
+          if (!window.__CBT_CLOUD__.user || !pkt?.id) return;
+          const cleanPkt = JSON.parse(JSON.stringify(pkt));
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_paket_soal', pkt.id), cleanPkt);
+        };
+
+        window.__CBT_CLOUD__.deletePaket = async (pktId) => {
+          if (!window.__CBT_CLOUD__.user || !pktId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_paket_soal', pktId));
+        };
+
+        window.__CBT_CLOUD__.syncJadwal = async (jdw) => {
+          if (!window.__CBT_CLOUD__.user || !jdw?.id) return;
+          const cleanJdw = JSON.parse(JSON.stringify(jdw));
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_jadwal_ujian', jdw.id), cleanJdw);
+        };
+
+        window.__CBT_CLOUD__.deleteJadwal = async (jdwId) => {
+          if (!window.__CBT_CLOUD__.user || !jdwId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_jadwal_ujian', jdwId));
+        };
+
+        window.__CBT_CLOUD__.syncHasil = async (hsl) => {
+          if (!window.__CBT_CLOUD__.user || !hsl?.id) return;
+          const cleanHsl = JSON.parse(JSON.stringify(hsl));
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_hasil_ujian', hsl.id), cleanHsl);
+        };
+
+        window.__CBT_CLOUD__.syncSiswaShield = async (siswa) => {
+          if (!window.__CBT_CLOUD__.user || !siswa?.id) return;
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cbt_siswa_shield', siswa.id), {
+            id: siswa.id,
+            pelanggaran: siswa.pelanggaran || 0,
+            terkunci: Boolean(siswa.terkunci),
+            statusShield: siswa.statusShield || 'Aman'
+          });
+        };
+
+        if (typeof window.__pushLocalDataToCloud === 'function') {
+          window.__pushLocalDataToCloud();
+        }
+      } catch (err) {
+        console.warn('Cloud Init Fallback to Local/Portable Sync:', err);
+      }
+    }
+
+    initCloudSync();
+  </script>
+
   <script>
     const STORAGE_KEY = 'cbt_exam_shield_full_v3';
 
@@ -427,6 +572,246 @@
     let saveTimer = null;
     let examTimerInterval = null;
     let generateProgressInterval = null;
+
+    function syncItemToCloud(type, payload) {
+      try {
+        const cloud = window.__CBT_CLOUD__;
+        if (!cloud || !cloud.ready || !cloud.user) return;
+        if (type === 'paket') cloud.syncPaket(payload).catch(() => {});
+        else if (type === 'delete_paket') cloud.deletePaket(payload).catch(() => {});
+        else if (type === 'jadwal') cloud.syncJadwal(payload).catch(() => {});
+        else if (type === 'delete_jadwal') cloud.deleteJadwal(payload).catch(() => {});
+        else if (type === 'hasil') cloud.syncHasil(payload).catch(() => {});
+        else if (type === 'shield') cloud.syncSiswaShield(payload).catch(() => {});
+      } catch (_) {}
+    }
+
+    window.__pushLocalDataToCloud = function () {
+      state.paketSoal.forEach((p) => syncItemToCloud('paket', p));
+      state.jadwalUjian.forEach((j) => syncItemToCloud('jadwal', j));
+      state.hasilUjian.forEach((h) => syncItemToCloud('hasil', h));
+    };
+
+    window.__onCloudPaketSnapshot = function (cloudPakets) {
+      if (!Array.isArray(cloudPakets) || cloudPakets.length === 0) return;
+      let changed = false;
+      cloudPakets.forEach((cp) => {
+        if (!cp || !cp.id) return;
+        const idx = state.paketSoal.findIndex((p) => p.id === cp.id);
+        if (idx === -1) {
+          state.paketSoal.unshift(cp);
+          changed = true;
+        } else if (JSON.stringify(state.paketSoal[idx]) !== JSON.stringify(cp)) {
+          state.paketSoal[idx] = cp;
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveState();
+        if (!state.activeExamSession) render();
+      }
+    };
+
+    window.__onCloudJadwalSnapshot = function (cloudJadwals) {
+      if (!Array.isArray(cloudJadwals) || cloudJadwals.length === 0) return;
+      let changed = false;
+      cloudJadwals.forEach((cj) => {
+        if (!cj || !cj.id) return;
+        const idx = state.jadwalUjian.findIndex((j) => j.id === cj.id);
+        if (idx === -1) {
+          state.jadwalUjian.unshift(cj);
+          changed = true;
+        } else if (JSON.stringify(state.jadwalUjian[idx]) !== JSON.stringify(cj)) {
+          state.jadwalUjian[idx] = cj;
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveState();
+        if (!state.activeExamSession) render();
+      }
+    };
+
+    window.__onCloudHasilSnapshot = function (cloudHasils) {
+      if (!Array.isArray(cloudHasils) || cloudHasils.length === 0) return;
+      let changed = false;
+      cloudHasils.forEach((ch) => {
+        if (!ch || !ch.id) return;
+        const idx = state.hasilUjian.findIndex((h) => h.id === ch.id);
+        if (idx === -1) {
+          state.hasilUjian.unshift(ch);
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveState();
+        if (!state.activeExamSession) render();
+      }
+    };
+
+    window.__onCloudShieldSnapshot = function (cloudShields) {
+      if (!Array.isArray(cloudShields) || cloudShields.length === 0) return;
+      let changed = false;
+      cloudShields.forEach((cs) => {
+        const s = findSiswa(cs.id);
+        if (s && (s.pelanggaran !== cs.pelanggaran || s.terkunci !== cs.terkunci)) {
+          s.pelanggaran = cs.pelanggaran;
+          s.terkunci = cs.terkunci;
+          s.statusShield = cs.statusShield;
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveState();
+        if (!state.activeExamSession) render();
+      }
+    };
+
+    function encodeUtf8Base64(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function decodeUtf8Base64(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+
+    function copyTextToClipboardSafe(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch (_) {}
+      ta.remove();
+    }
+
+    function openSharePaketSyncModal(pktId) {
+      const pkt = findPaket(pktId);
+      if (!pkt) return;
+      const jdw = ensureActiveJadwalForPaket(pkt, true);
+      const slimPaket = {
+        ...pkt,
+        soal: (pkt.soal || []).map((s) => ({ ...s, gambar: '' }))
+      };
+      const payload = JSON.stringify({ v: 1, paket: slimPaket, jadwal: jdw });
+      const syncCode = 'CBT-' + encodeUtf8Base64(payload);
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="font-black text-base text-[#263238]">Bagikan Paket Soal ke Perangkat / IP Lain</h3>
+            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-xl bg-slate-100 font-black">✕</button>
+          </div>
+          <p class="text-xs text-slate-600 leading-relaxed">
+            Paket soal ini otomatis tersinkron ke Cloud jika online. Apabila siswa membuka aplikasi dari <strong>Vercel / perangkat dengan IP berbeda</strong> dan jaringan memblokir koneksi Cloud, bagikan <strong>Kode Sinkronisasi Paket</strong> atau <strong>File JSON Soal</strong> di bawah ini ke siswa:
+          </p>
+          <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-black text-amber-900">KODE SINKRONISASI PAKET (${escapeHtml(findKelas(pkt.kelasId)?.nama || '')})</span>
+              <span class="px-2 py-0.5 rounded bg-[#263238] text-[#FFB703] font-mono text-[10px] font-black">TOKEN: ${escapeHtml(jdw.token)}</span>
+            </div>
+            <textarea id="sync-paket-code-box" readonly rows="3" class="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono text-[10px] text-slate-700">${escapeHtml(syncCode)}</textarea>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" onclick="copySyncPaketCode()" class="px-3.5 py-2 rounded-xl bg-[#FFB703] text-[#263238] text-xs font-black">
+                Salin Kode Sinkronisasi
+              </button>
+              <button type="button" onclick="downloadPaketJsonFile('${pkt.id}')" class="px-3.5 py-2 rounded-xl bg-[#263238] text-white text-xs font-black">
+                Unduh File Soal (.json)
+              </button>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    function copySyncPaketCode() {
+      const box = document.getElementById('sync-paket-code-box');
+      if (!box) return;
+      copyTextToClipboardSafe(box.value);
+      showToast('Kode sinkronisasi paket soal berhasil disalin! Tempelkan ke grup kelas siswa.', 'success');
+    }
+
+    function downloadPaketJsonFile(pktId) {
+      const pkt = findPaket(pktId);
+      if (!pkt) return;
+      const jdw = ensureActiveJadwalForPaket(pkt, true);
+      const blob = new Blob([JSON.stringify({ v: 1, paket: pkt, jadwal: jdw })], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `paket_soal_${pkt.kode || 'cbt'}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('File paket soal (.json) siap dibagikan ke siswa.', 'success');
+    }
+
+    function applyImportedPaketPayload(parsed) {
+      if (!parsed || !parsed.paket || !parsed.paket.id) {
+        throw new Error('Format kode atau file paket soal tidak valid.');
+      }
+      const pktIdx = state.paketSoal.findIndex((p) => p.id === parsed.paket.id);
+      if (pktIdx === -1) state.paketSoal.unshift(parsed.paket);
+      else state.paketSoal[pktIdx] = parsed.paket;
+
+      if (parsed.jadwal && parsed.jadwal.id) {
+        const jdwIdx = state.jadwalUjian.findIndex((j) => j.id === parsed.jadwal.id);
+        if (jdwIdx === -1) state.jadwalUjian.unshift(parsed.jadwal);
+        else state.jadwalUjian[jdwIdx] = parsed.jadwal;
+      } else {
+        ensureActiveJadwalForPaket(parsed.paket, true);
+      }
+
+      syncItemToCloud('paket', parsed.paket);
+      if (parsed.jadwal) syncItemToCloud('jadwal', parsed.jadwal);
+      saveState(true);
+    }
+
+    function handleStudentImportSyncCode() {
+      const inp = document.getElementById('student-sync-code-input');
+      const raw = String(inp?.value || '').trim();
+      if (!raw) {
+        showToast('Tempel Kode Sinkronisasi dari guru terlebih dahulu.', 'warning');
+        return;
+      }
+      try {
+        const b64 = raw.startsWith('CBT-') ? raw.slice(4) : raw;
+        const jsonStr = decodeUtf8Base64(b64);
+        const parsed = JSON.parse(jsonStr);
+        applyImportedPaketPayload(parsed);
+        if (inp) inp.value = '';
+        render();
+        showToast(`Paket soal "${parsed.paket.judul}" berhasil dimuat ke perangkat Anda!`, 'success');
+      } catch (err) {
+        showToast('Kode sinkronisasi tidak valid. Pastikan seluruh kode tersalin utuh.', 'error');
+      }
+    }
+
+    function handleStudentImportJsonFile(e) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || ''));
+          applyImportedPaketPayload(parsed);
+          render();
+          showToast(`Paket soal "${parsed.paket.judul}" berhasil dimuat dari file!`, 'success');
+        } catch (err) {
+          showToast('File paket soal tidak valid.', 'error');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    }
 
     function saveState(immediate = false) {
       const persist = () => {
@@ -1620,6 +2005,7 @@
       s.terkunci = false;
       s.pelanggaran = 0;
       s.statusShield = 'Aman';
+      syncItemToCloud('shield', s);
       addLog(`Membuka kunci Exam Shield untuk ${s.nama}`);
       saveState();
       render();
@@ -1738,6 +2124,11 @@
                       <span>Terbitkan ke Ujian Siswa</span>
                     </button>
                   ` : ''}
+                  <button type="button" onclick="openSharePaketSyncModal('${activePaket.id}')"
+                    class="min-h-[40px] px-3.5 py-2 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-black flex items-center gap-1.5">
+                    <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+                    <span>Bagikan ke Siswa / IP Lain</span>
+                  </button>
                   <button type="button" onclick="confirmDeletePaketSoal('${activePaket.id}')"
                     class="min-h-[40px] px-3.5 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black flex items-center gap-1.5">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
@@ -1800,6 +2191,9 @@
       let existing = state.jadwalUjian.find((j) => j.paketId === pkt.id);
       if (existing) {
         existing.status = 'Aktif';
+        existing.kelasId = pkt.kelasId;
+        syncItemToCloud('paket', pkt);
+        syncItemToCloud('jadwal', existing);
         return existing;
       }
       const token = Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -1815,6 +2209,8 @@
         status: 'Aktif'
       };
       state.jadwalUjian.unshift(newJadwal);
+      syncItemToCloud('paket', pkt);
+      syncItemToCloud('jadwal', newJadwal);
       if (!silent) {
         showToast(`Paket "${pkt.judul}" otomatis tayang di ujian siswa (Token: ${token})!`, 'success');
       }
@@ -1863,8 +2259,11 @@
         return;
       }
       const deletedTitle = pkt.judul;
+      const relatedJadwals = state.jadwalUjian.filter((j) => j.paketId === pktId);
       state.paketSoal = state.paketSoal.filter((p) => p.id !== pktId);
       state.jadwalUjian = state.jadwalUjian.filter((j) => j.paketId !== pktId);
+      syncItemToCloud('delete_paket', pktId);
+      relatedJadwals.forEach((j) => syncItemToCloud('delete_jadwal', j.id));
       if (state.selectedPaketIdForSoal === pktId) {
         const remaining = state.paketSoal.filter((p) => isPaketAllowedForCurrentGuru(p));
         state.selectedPaketIdForSoal = remaining[0]?.id || '';
@@ -1880,6 +2279,7 @@
       const pkt = findPaket(pktId);
       if (!pkt) return;
       pkt.soal = pkt.soal.filter((s) => s.id !== soalId);
+      syncItemToCloud('paket', pkt);
       saveState();
       render();
       showToast('Butir soal dihapus.', 'info');
@@ -2871,7 +3271,7 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       if (!pkt) return;
       const rawToken = String(fd.get('token') || '').trim().toUpperCase();
       const token = rawToken || Math.random().toString(36).substring(2, 8).toUpperCase();
-      state.jadwalUjian.unshift({
+      const newJadwal = {
         id: 'jdw-' + Date.now(),
         namaUjian: String(fd.get('namaUjian') || pkt.judul).trim(),
         paketId: pkt.id,
@@ -2881,7 +3281,10 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
         durasiMenit: Number(fd.get('durasiMenit')) || 60,
         token,
         status: 'Aktif'
-      });
+      };
+      state.jadwalUjian.unshift(newJadwal);
+      syncItemToCloud('paket', pkt);
+      syncItemToCloud('jadwal', newJadwal);
       addLog(`Membuat jadwal ujian "${fd.get('namaUjian')}" (Token: ${token}).`);
       saveState();
       closeModal();
@@ -3030,8 +3433,14 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       });
 
       const activeJadwals = state.jadwalUjian.filter((j) => j.status === 'Aktif' && findPaket(j.paketId));
-      const classJadwals = siswa ? activeJadwals.filter((j) => j.kelasId === siswa.kelasId) : activeJadwals;
-      const jadwals = classJadwals.length > 0 ? classJadwals : activeJadwals;
+      const jadwals = siswa
+        ? activeJadwals.filter((j) => {
+            const pkt = findPaket(j.paketId);
+            const targetKelasId = j.kelasId || pkt?.kelasId;
+            return targetKelasId === siswa.kelasId;
+          })
+        : activeJadwals;
+      const studentKelasName = findKelas(siswa?.kelasId)?.nama || 'Kelas Anda';
 
       return `
         <div class="space-y-5">
@@ -3039,7 +3448,7 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
             <div>
               <div class="text-[11px] font-black text-[#FFB703] uppercase">RUANG UJIAN PESERTA DIDIK</div>
               <h1 class="text-lg sm:text-xl font-black mt-0.5">${escapeHtml(siswa?.nama || 'Peserta Didik')}</h1>
-              <p class="text-xs text-slate-300">NISN: ${escapeHtml(siswa?.nisn || '-')} • ${escapeHtml(findKelas(siswa?.kelasId)?.nama || '')}</p>
+              <p class="text-xs text-slate-300">NISN: ${escapeHtml(siswa?.nisn || '-')} • ${escapeHtml(studentKelasName)}</p>
             </div>
             <div class="px-3.5 py-2 rounded-2xl bg-white/10 text-xs font-bold flex items-center gap-2 self-start">
               <i data-lucide="shield-check" class="w-4 h-4 text-[#FFB703]"></i>
@@ -3049,14 +3458,14 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
 
           ${jadwals.length === 0 ? `
             <div class="p-8 rounded-3xl bg-white border border-slate-200 text-center space-y-2">
-              <div class="font-black text-sm text-[#263238]">Belum Ada Sesi Ujian Aktif</div>
-              <p class="text-xs text-slate-500">Silakan hubungi Guru Kelas Anda untuk mengaktifkan paket soal ujian.</p>
+              <div class="font-black text-sm text-[#263238]">Belum Ada Sesi Ujian Aktif untuk ${escapeHtml(studentKelasName)}</div>
+              <p class="text-xs text-slate-500">Jika guru membagikan Kode Sinkronisasi atau File Soal (.json) dari perangkat lain, muat di panel bawah ini.</p>
             </div>
           ` : `
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               ${jadwals.map((j) => {
                 const pkt = findPaket(j.paketId);
-                const kls = findKelas(j.kelasId);
+                const kls = findKelas(j.kelasId || pkt?.kelasId);
                 return `
                   <div class="p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
                     <div class="flex items-center justify-between gap-2">
@@ -3083,143 +3492,25 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
               }).join('')}
             </div>
           `}
-        </div>
-      `;
-    }
 
-    function startExamWithToken(jadwalId) {
-      const jdw = findJadwal(jadwalId);
-      const pkt = jdw ? findPaket(jdw.paketId) : null;
-      if (!jdw || !pkt) return;
-      if (!pkt.soal || pkt.soal.length === 0) {
-        showToast('Paket soal ini masih kosong (0 butir soal). Minta Guru Kelas menambahkan soal terlebih dahulu.', 'warning');
-        return;
-      }
-      const inp = document.getElementById(`token-input-${jadwalId}`);
-      const entered = String(inp?.value || '').trim().toUpperCase();
-      if (entered && entered !== jdw.token.toUpperCase()) {
-        showToast('Token ujian tidak sesuai!', 'error');
-        return;
-      }
-
-      state.activeExamSession = {
-        jadwalId: jdw.id,
-        paketId: pkt.id,
-        currentIndex: 0,
-        answers: {},
-        secondsLeft: (jdw.durasiMenit || 60) * 60
-      };
-
-      if (examTimerInterval) clearInterval(examTimerInterval);
-      examTimerInterval = setInterval(() => {
-        if (!state.activeExamSession) {
-          clearInterval(examTimerInterval);
-          return;
-        }
-        state.activeExamSession.secondsLeft--;
-        if (state.activeExamSession.secondsLeft <= 0) {
-          submitActiveExam();
-          return;
-        }
-        const timerEl = document.getElementById('exam-countdown-badge');
-        if (timerEl) {
-          const m = Math.floor(state.activeExamSession.secondsLeft / 60);
-          const s = state.activeExamSession.secondsLeft % 60;
-          timerEl.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-        }
-      }, 1000);
-
-      render();
-      showToast('Ujian dimulai! Jangan berpindah tab atau keluar dari layar.', 'info');
-    }
-
-    function renderActiveExamInterface() {
-      const sess = state.activeExamSession;
-      const pkt = findPaket(sess.paketId);
-      if (!pkt || pkt.soal.length === 0) {
-        state.activeExamSession = null;
-        return renderSiswaUjian();
-      }
-      const idx = sess.currentIndex;
-      const soal = pkt.soal[idx];
-      const chosen = sess.answers[soal.id];
-      const m = Math.floor(sess.secondsLeft / 60);
-      const s = sess.secondsLeft % 60;
-
-      return `
-        <div class="space-y-5">
-          <div class="p-4 rounded-3xl bg-[#263238] text-white flex items-center justify-between gap-3">
-            <div>
-              <div class="text-[10px] font-black text-[#FFB703] uppercase">SOAL ${idx + 1} DARI ${pkt.soal.length}</div>
-              <div class="text-xs font-bold truncate max-w-[200px] sm:max-w-md">${escapeHtml(pkt.judul)}</div>
+          <div class="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-black text-[#263238]">Sinkronisasi Paket Soal Lintas Perangkat / IP</div>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-lg ${window.__CBT_CLOUD__?.ready ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}">
+                ${window.__CBT_CLOUD__?.ready ? 'Cloud Sync Aktif' : 'Mode Lintas Perangkat'}
+              </span>
             </div>
-            <div id="exam-countdown-badge" class="px-3.5 py-2 rounded-2xl bg-rose-600 text-white font-mono text-sm font-black">
-              ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}
-            </div>
-          </div>
-
-          <div class="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200 space-y-4">
-            ${soal.gambar ? `<img src="${soal.gambar}" class="max-h-60 rounded-2xl border border-slate-200 mx-auto" />` : ''}
-            <div class="text-sm sm:text-base font-extrabold text-[#263238] leading-relaxed whitespace-pre-line">
-              ${escapeHtml(soal.pertanyaan)}
-            </div>
-            <div class="space-y-2.5 pt-2">
-              ${(soal.opsi || []).map((op, oIdx) => {
-                const active = chosen === oIdx;
-                return `
-                  <button type="button" onclick="selectExamAnswer('${soal.id}', ${oIdx})"
-                    class="w-full min-h-[48px] text-left p-3.5 rounded-2xl border transition-all flex items-center gap-3 ${
-                      active
-                        ? 'bg-[#FFB703] border-[#FFB703] text-[#263238] font-black shadow-md'
-                        : 'bg-slate-50 border-slate-200 hover:bg-amber-50 text-slate-800 font-semibold'
-                    }">
-                    <span class="w-7 h-7 rounded-xl ${active ? 'bg-[#263238] text-white' : 'bg-white border border-slate-300'} flex items-center justify-center text-xs font-black shrink-0">
-                      ${String.fromCharCode(65 + oIdx)}
-                    </span>
-                    <span class="text-xs sm:text-sm">${escapeHtml(op)}</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between gap-2">
-            <button type="button" onclick="moveExamQuestion(-1)" ${idx === 0 ? 'disabled' : ''}
-              class="min-h-[44px] px-4 py-2 rounded-2xl bg-slate-200 disabled:opacity-40 text-xs font-black">
-              ← Sebelumnya
-            </button>
-            ${idx < pkt.soal.length - 1 ? `
-              <button type="button" onclick="moveExamQuestion(1)"
-                class="min-h-[44px] px-5 py-2 rounded-2xl bg-[#263238] text-white text-xs font-black">
-                Selanjutnya →
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input id="student-sync-code-input" type="text" placeholder="Tempel Kode Sinkronisasi (CBT-...) dari Guru..."
+                class="flex-1 min-h-[42px] px-3.5 py-2 rounded-2xl border border-slate-300 text-xs font-mono" />
+              <button type="button" onclick="handleStudentImportSyncCode()"
+                class="min-h-[42px] px-4 py-2 rounded-2xl bg-[#263238] text-white text-xs font-black shrink-0">
+                Muat Paket
               </button>
-            ` : `
-              <button type="button" onclick="submitActiveExam()"
-                class="min-h-[44px] px-5 py-2 rounded-2xl bg-emerald-600 text-white text-xs font-black">
-                Selesai & Kumpulkan ✓
-              </button>
-            `}
-          </div>
-
-          <div class="p-4 rounded-3xl bg-white border border-slate-200">
-            <div class="text-[10px] font-black uppercase text-slate-400 mb-2">Navigasi Nomor Soal</div>
-            <div class="grid grid-cols-5 sm:grid-cols-10 gap-2">
-              ${pkt.soal.map((item, qIdx) => {
-                const answered = typeof sess.answers[item.id] === 'number';
-                const current = qIdx === idx;
-                return `
-                  <button type="button" onclick="state.activeExamSession.currentIndex=${qIdx}; render();"
-                    class="min-h-[40px] rounded-xl text-xs font-black border ${
-                      current
-                        ? 'bg-[#263238] text-white border-[#263238]'
-                        : answered
-                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                          : 'bg-slate-50 text-slate-600 border-slate-200'
-                    }">
-                    ${qIdx + 1}
-                  </button>
-                `;
-              }).join('')}
+              <label class="min-h-[42px] px-4 py-2 rounded-2xl bg-slate-100 hover:bg-slate-200 text-[#263238] text-xs font-black cursor-pointer flex items-center justify-center shrink-0">
+                <span>Unggah .json</span>
+                <input type="file" accept=".json" class="hidden" onchange="handleStudentImportJsonFile(event)" />
+              </label>
             </div>
           </div>
         </div>
@@ -3264,7 +3555,7 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
       const skor = total > 0 ? Math.round((benar / total) * 100) : 0;
       const kelasId = siswa?.kelasId || jdw?.kelasId || pkt?.kelasId || '';
 
-      state.hasilUjian.unshift({
+      const newHasil = {
         id: 'hsl-' + Date.now(),
         siswaId: siswa?.id || '',
         siswaNama: siswa?.nama || 'Siswa',
@@ -3277,7 +3568,10 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
         total,
         skor,
         waktuSelesai: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      });
+      };
+
+      state.hasilUjian.unshift(newHasil);
+      syncItemToCloud('hasil', newHasil);
 
       state.activeExamSession = null;
       state.activeMenu = 'siswa_nilai';
@@ -3334,11 +3628,13 @@ ${combinedText ? `\nNASKAH DOKUMEN:\n${combinedText}` : ''}`
             siswa.terkunci = true;
             siswa.statusShield = 'Terkunci';
             state.activeExamSession = null;
+            syncItemToCloud('shield', siswa);
             addLog(`ALERT SHIELD: ${siswa.nama} dikunci otomatis karena 3x keluar layar ujian.`, 'Exam Shield');
             saveState();
             render();
             showToast('Ujian dikunci otomatis oleh Exam Shield karena 3x meninggalkan layar!', 'error');
           } else {
+            syncItemToCloud('shield', siswa);
             addLog(`Peringatan Shield (${siswa.pelanggaran}/3): ${siswa.nama} meninggalkan layar ujian.`, 'Exam Shield');
             saveState();
             showToast(`PERINGATAN EXAM SHIELD (${siswa.pelanggaran}/3): Dilarang berpindah tab saat ujian!`, 'warning');
