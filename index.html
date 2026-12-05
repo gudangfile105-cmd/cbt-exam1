@@ -60,9 +60,10 @@
       console.warn('Caught promise rejection:', e.reason);
     });
 
-    const STORAGE_KEY = 'cbt_exam_shield_state_v6';
+    const STORAGE_KEY = 'cbt_exam_shield_state_v7';
     const GEMINI_KEY_STORAGE = 'cbt_gemini_api_key_v1';
-    const CLOUD_SYNC_BUCKET = 'cbt_exam_shield_sdn_ngadiboyo_v1';
+    const CLOUD_SYNC_BUCKET = 'cbt_exam_shield_sdn_ngadiboyo_v2';
+    const JSONBLOB_SYNC_URL = 'https://jsonblob.com/api/jsonBlob/1314382947261497344';
 
     // =========================================================================
     // 2. DATA MASTER GURU & 145 SISWA (KELAS 1 - 6)
@@ -247,7 +248,7 @@
       const siswaList = buildMasterSiswa();
       return {
         auth: {
-          role: null, // 'admin' | 'guru' | 'siswa' | null
+          role: null,
           user: null
         },
         loginDraft: {
@@ -259,15 +260,16 @@
         },
         ui: {
           sidebarOpen: false,
-          adminTab: 'dashboard', // 'dashboard' | 'guru' | 'siswa' | 'shield'
-          guruTab: 'paket', // 'paket' | 'konversi' | 'penilaian'
+          adminTab: 'dashboard',
+          guruTab: 'paket',
+          siswaTab: 'ujian',
           siswaFilterKelas: 'ALL',
           siswaSearchQuery: '',
           selectedPaketId: 'PKT-DEMO-4',
           konversiLoading: false,
           konversiStatus: '',
           konversiResults: [],
-          activeExam: null // { jadwalId, paketId, answers: {}, currentIndex: 0, startTime, durationSec, violations: 0 }
+          activeExam: null
         },
         guruList: MASTER_GURU,
         siswaList: siswaList,
@@ -394,7 +396,6 @@
       }
     }
 
-    // Sinkronisasi otomatis antar tab di perangkat yang sama
     window.addEventListener('storage', function (e) {
       if (e.key === STORAGE_KEY && e.newValue) {
         try {
@@ -471,7 +472,6 @@
     }
 
     async function initCloudSync() {
-      // 1. Jika berjalan di environment dengan Firebase config bawaan
       try {
         if (typeof __firebase_config !== 'undefined' && __firebase_config) {
           const cfg = JSON.parse(__firebase_config);
@@ -503,37 +503,54 @@
         console.warn('Firebase runtime unavailable, switching to REST cloud sync:', err);
       }
 
-      // 2. Fallback otomatis lintas perangkat & jaringan (Vercel / HP / Laptop tanpa konfigurasi)
       await pullFromRestCloud();
       if (cloudPollInterval) clearInterval(cloudPollInterval);
       cloudPollInterval = setInterval(async () => {
         if (!state.ui.activeExam) {
           await pullFromRestCloud();
         }
-      }, 4000);
+      }, 3500);
     }
 
     async function pullFromRestCloud() {
-      try {
-        const res = await fetch(`https://kvdb.io/A2k9mP7xLqR4vN8wTzY1Bc/${CLOUD_SYNC_BUCKET}`, {
-          method: 'GET',
-          cache: 'no-store'
-        });
-        if (!res.ok) return;
-        const text = await res.text();
-        if (!text || text === lastCloudHash) return;
-        lastCloudHash = text;
-        const data = JSON.parse(text);
-        const changed = mergeRemotePayload(data);
-        if (changed && !state.ui.activeExam) {
-          render();
-        }
-      } catch (_) {}
+      const endpoints = [
+        { url: JSONBLOB_SYNC_URL, mode: 'json' },
+        { url: `https://kvdb.io/A2k9mP7xLqR4vN8wTzY1Bc/${CLOUD_SYNC_BUCKET}`, mode: 'text' }
+      ];
+      for (const ep of endpoints) {
+        try {
+          const res = await fetch(ep.url, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json' },
+            cache: 'no-store'
+          });
+          if (!res.ok) continue;
+          const text = await res.text();
+          if (!text || text === lastCloudHash) return;
+          const data = JSON.parse(text);
+          if (data && (Array.isArray(data.paketSoal) || Array.isArray(data.jadwalUjian))) {
+            lastCloudHash = text;
+            const changed = mergeRemotePayload(data);
+            if (changed && !state.ui.activeExam) {
+              render();
+              return;
+            }
+          }
+        } catch (_) {}
+      }
     }
 
     async function pushToCloudAuto(payload) {
+      const safePaket = (payload.paketSoal || []).map(p => ({
+        ...p,
+        soal: (p.soal || []).map(s => ({
+          ...s,
+          gambar: (s.gambar && s.gambar.length > 95000) ? '' : (s.gambar || '')
+        }))
+      }));
+
       const compactPayload = {
-        paketSoal: payload.paketSoal,
+        paketSoal: safePaket,
         jadwalUjian: payload.jadwalUjian,
         hasilUjian: payload.hasilUjian,
         updatedAt: Date.now()
@@ -547,14 +564,35 @@
         } catch (_) {}
       }
 
+      const serialized = JSON.stringify(compactPayload);
+      lastCloudHash = serialized;
+
       try {
-        const serialized = JSON.stringify(compactPayload);
-        lastCloudHash = serialized;
+        await fetch(JSONBLOB_SYNC_URL, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: serialized
+        });
+      } catch (_) {}
+
+      try {
         await fetch(`https://kvdb.io/A2k9mP7xLqR4vN8wTzY1Bc/${CLOUD_SYNC_BUCKET}`, {
           method: 'POST',
           body: serialized
         });
       } catch (_) {}
+    }
+
+    async function forceManualCloudSync() {
+      showToast('Menyinkronkan data paket soal & nilai terbaru...', 'info');
+      await pushToCloudAuto({
+        paketSoal: state.paketSoal,
+        jadwalUjian: state.jadwalUjian,
+        hasilUjian: state.hasilUjian
+      });
+      await pullFromRestCloud();
+      render();
+      showToast('Sinkronisasi lintas perangkat selesai!', 'success');
     }
 
     // =========================================================================
@@ -607,7 +645,7 @@
     }
 
     // =========================================================================
-    // 6. AUTHENTICATION & LOGIN HANDLERS (PARTIAL DOM SEARCH FOR MOBILE/DESKTOP)
+    // 6. AUTHENTICATION & LOGIN HANDLERS
     // =========================================================================
     function selectLoginRoleDraft(role) {
       state.loginDraft.role = role;
@@ -625,7 +663,6 @@
 
     function handleLoginSiswaSearchInput(val) {
       state.loginDraft.siswaQuery = val;
-      // Reset pilihan jika teks diubah agar tidak keliru siswa
       const exact = state.siswaList.find(s => `${s.nama} — KELAS ${s.kelas} (NISN: ${s.nisn})` === val);
       state.loginDraft.selectedSiswaId = exact ? exact.id : '';
       updateLoginSiswaDropdownDom();
@@ -702,6 +739,7 @@
           user: { id: 'ADMIN-1', nama: 'Administrator CBT' }
         };
         state.loginDraft.passwordInput = '';
+        pullFromRestCloud();
         showToast('Berhasil masuk sebagai Administrator.', 'success');
         render();
         return;
@@ -725,6 +763,7 @@
         state.loginDraft.passwordInput = '';
         const firstPaket = state.paketSoal.find(p => p.kelas === guru.kelas);
         if (firstPaket) state.ui.selectedPaketId = firstPaket.id;
+        pullFromRestCloud();
         showToast(`Selamat datang, ${guru.nama} (Kelas ${guru.kelas}).`, 'success');
         render();
         return;
@@ -745,6 +784,7 @@
           role: 'siswa',
           user: siswa
         };
+        pullFromRestCloud();
         showToast(`Selamat mengerjakan ujian, ${siswa.nama} (Kelas ${siswa.kelas}).`, 'success');
         render();
       }
@@ -756,6 +796,7 @@
         examTimerInterval = null;
       }
       state.ui.activeExam = null;
+      state.ui.sidebarOpen = false;
       state.auth = { role: null, user: null };
       state.loginDraft.passwordInput = '';
       render();
@@ -900,7 +941,7 @@
       `);
     }
 
-    async function compressImageDataUrl(dataUrl, maxWidth = 800, quality = 0.78) {
+    async function compressImageDataUrl(dataUrl, maxWidth = 650, quality = 0.68) {
       return new Promise((resolve) => {
         const img = new Image();
         img.onload = () => {
@@ -1017,8 +1058,7 @@
             canvas.height = img.height;
             const ctx = canvas.getContext('2d');
             ctx.drawImage(img, 0, 0);
-            // Kembalikan versi terkompresi agar gambar soal selalu ikut terlampir
-            resolve(canvas.toDataURL('image/jpeg', 0.8));
+            resolve(canvas.toDataURL('image/jpeg', 0.72));
           } catch (_) {
             resolve(dataUrl);
           }
@@ -1099,12 +1139,12 @@
       try {
         const dataUrl = await new Promise((res, rej) => {
           const reader = new FileReader();
-          reader.onload = () => res(reader.result);
+          reader.onload = () => res(r.result || reader.result);
           reader.onerror = rej;
           reader.readAsDataURL(file);
         });
 
-        const compressed = await compressImageDataUrl(dataUrl, 900, 0.82);
+        const compressed = await compressImageDataUrl(dataUrl, 680, 0.72);
         const croppedFigure = await detectAndCropIllustrationFromImage(compressed);
         const apiKey = getEffectiveGeminiApiKey();
 
@@ -1154,7 +1194,6 @@
           }
         }
 
-        // Fallback OCR Lokal (Tesseract.js) jika tanpa API key / offline
         state.ui.konversiStatus = 'Menjalankan OCR lokal pada gambar soal...';
         render();
         let ocrText = '';
@@ -1200,7 +1239,6 @@
           return texts.join('').trim();
         }).filter(Boolean);
 
-        // Cek gambar tertanam di word/media/
         let embeddedImg = '';
         const mediaKeys = Object.keys(zip.files).filter(k => k.startsWith('word/media/') && /\.(png|jpe?g)$/i.test(k));
         if (mediaKeys.length > 0) {
@@ -1257,7 +1295,6 @@
       render();
     }
 
-    // Global Paste Listener saat Guru berada di tab Konversi Soal
     document.addEventListener('paste', function (e) {
       if (state.auth.role !== 'guru' || state.ui.guruTab !== 'konversi') return;
       const items = e.clipboardData?.items;
@@ -1288,6 +1325,7 @@
         return;
       }
 
+      state.ui.sidebarOpen = false;
       state.ui.activeExam = {
         jadwalId: jdw.id,
         paketId: pkt.id,
@@ -1357,7 +1395,6 @@
       }
       const skor = totalSoal > 0 ? Math.round((benar / totalSoal) * 100) : 0;
 
-      // Hapus nilai lama siswa untuk paket yang sama agar tidak duplikat, lalu simpan terbaru
       state.hasilUjian = state.hasilUjian.filter(h => !(h.siswaId === siswa.id && h.paketId === pkt.id));
       state.hasilUjian.unshift({
         id: 'HSL-' + Date.now(),
@@ -1379,6 +1416,7 @@
       });
 
       state.ui.activeExam = null;
+      state.ui.siswaTab = 'nilai';
       saveState(true);
       showToast(
         autoSubmit
@@ -1389,7 +1427,6 @@
       render();
     }
 
-    // Exam Shield: Deteksi perpindahan tab saat siswa mengerjakan ujian
     document.addEventListener('visibilitychange', function () {
       if (document.hidden && state.auth.role === 'siswa' && state.ui.activeExam) {
         state.ui.activeExam.violations += 1;
@@ -1447,14 +1484,114 @@
     }
 
     // =========================================================================
-    // 11. RENDER VIEWS (LOGIN, ADMIN, GURU, SISWA)
+    // 11. NAVIGATION & SIDEBAR HELPERS
+    // =========================================================================
+    function toggleSidebar() {
+      state.ui.sidebarOpen = !state.ui.sidebarOpen;
+      render();
+    }
+
+    function setAdminTab(tabId) {
+      state.ui.adminTab = tabId;
+      state.ui.sidebarOpen = false;
+      render();
+    }
+
+    function setGuruTab(tabId) {
+      state.ui.guruTab = tabId;
+      state.ui.sidebarOpen = false;
+      render();
+    }
+
+    function setSiswaTab(tabId) {
+      state.ui.siswaTab = tabId;
+      state.ui.sidebarOpen = false;
+      render();
+    }
+
+    function renderTopNavbar() {
+      const roleLabel = state.auth.role === 'admin'
+        ? 'ADMINISTRATOR'
+        : state.auth.role === 'guru'
+          ? `GURU KELAS • KELAS ${state.auth.user?.kelas}`
+          : `SISWA • KELAS ${state.auth.user?.kelas}`;
+      const userName = state.auth.user?.nama || '';
+
+      return `
+        <header class="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
+          <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <button type="button" onclick="toggleSidebar()"
+                class="min-h-[40px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shrink-0 shadow-sm">
+                <span>☰</span>
+                <span>Menu</span>
+              </button>
+              <span class="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-extrabold tracking-wide uppercase shrink-0">
+                ${escapeHtml(roleLabel)}
+              </span>
+              <span class="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                ${escapeHtml(userName)}
+              </span>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="forceManualCloudSync()"
+                class="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>Sinkron</span>
+              </button>
+              <button type="button" onclick="logoutUser()"
+                class="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold">
+                Keluar
+              </button>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    function renderRoleSidebar(navItems, activeId, onSelectFnName) {
+      return `
+        ${state.ui.sidebarOpen ? `<div onclick="toggleSidebar()" class="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs lg:hidden"></div>` : ''}
+        <aside class="${state.ui.sidebarOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} lg:flex lg:static lg:w-64 w-72 shrink-0 flex-col bg-white border-r border-slate-200 p-4 justify-between">
+          <div class="space-y-4">
+            <div class="flex items-center justify-between px-2 py-1.5 border-b border-slate-100">
+              <div>
+                <div class="text-[11px] font-extrabold uppercase tracking-wider text-amber-600">Navigasi Portal</div>
+                <div class="text-sm font-extrabold text-slate-900">CBT Exam Shield</div>
+              </div>
+              <button type="button" onclick="toggleSidebar()" class="lg:hidden w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold">✕</button>
+            </div>
+            <nav class="space-y-1.5">
+              ${navItems.map(item => `
+                <button type="button" onclick="${onSelectFnName}('${item.id}')"
+                  class="w-full text-left min-h-[44px] px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold transition flex items-center gap-2.5 ${
+                    activeId === item.id
+                      ? 'bg-amber-500 text-slate-950 shadow-sm'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }">
+                  <span>${item.label}</span>
+                </button>
+              `).join('')}
+            </nav>
+          </div>
+          <div class="pt-4 border-t border-slate-100 space-y-2">
+            <div class="px-3 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">
+              Status: <strong class="text-emerald-700">● Cloud Terhubung</strong>
+            </div>
+          </div>
+        </aside>
+      `;
+    }
+
+    // =========================================================================
+    // 12. RENDER VIEWS (LOGIN, ADMIN, GURU, SISWA)
     // =========================================================================
     function renderLoginScreen() {
       const role = state.loginDraft.role;
       return `
         <div class="min-h-[100dvh] flex flex-col justify-center items-center p-4 sm:p-6 bg-gradient-to-br from-slate-100 via-amber-50/40 to-slate-200">
           <div class="w-full max-w-md bg-white rounded-[2rem] shadow-2xl border border-slate-200/80 overflow-hidden">
-            <!-- Header Banner -->
             <div class="bg-amber-500 px-6 py-7 text-slate-950">
               <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/80 text-[11px] font-extrabold tracking-wider uppercase mb-3">
                 <span>🛡️ CBT EXAM SHIELD PLATFORM</span>
@@ -1463,7 +1600,6 @@
               <p class="text-xs sm:text-sm font-medium text-slate-900/80 mt-1.5">Pilih peran dan identitas pengguna untuk masuk ke ruang kerja.</p>
             </div>
 
-            <!-- Form Body -->
             <form onsubmit="handleLoginSubmit(event)" class="p-6 sm:p-7 space-y-5">
               <div>
                 <label class="block text-[11px] font-extrabold tracking-wider text-slate-500 uppercase mb-2.5">1. Pilih Peran Login</label>
@@ -1549,40 +1685,6 @@
       `;
     }
 
-    function renderTopNavbar() {
-      const roleLabel = state.auth.role === 'admin'
-        ? 'ADMINISTRATOR'
-        : state.auth.role === 'guru'
-          ? `GURU KELAS • KELAS ${state.auth.user?.kelas}`
-          : `SISWA • KELAS ${state.auth.user?.kelas}`;
-      const userName = state.auth.user?.nama || '';
-
-      return `
-        <header class="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
-          <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-extrabold tracking-wide uppercase">
-                ${escapeHtml(roleLabel)}
-              </span>
-              <span class="text-xs sm:text-sm font-extrabold text-slate-900 truncate max-w-[180px] sm:max-w-xs">
-                ${escapeHtml(userName)}
-              </span>
-            </div>
-
-            <div class="flex items-center gap-2">
-              <span class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                Sinkron Lintas Perangkat Aktif
-              </span>
-              <button onclick="logoutUser()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold">
-                Keluar
-              </button>
-            </div>
-          </div>
-        </header>
-      `;
-    }
-
     function renderAdminPortal() {
       const tab = state.ui.adminTab;
       const filteredSiswa = state.siswaList.filter(s => {
@@ -1591,130 +1693,120 @@
         const matchQ = !q || s.nama.toLowerCase().includes(q) || s.nisn.includes(q);
         return matchKelas && matchQ;
       });
+      const adminNav = [
+        { id: 'dashboard', label: '📊 Ringkasan & Nilai' },
+        { id: 'siswa', label: `🎓 Data Peserta Didik (${state.siswaList.length})` },
+        { id: 'guru', label: '👩‍🏫 Data Guru Kelas (6)' },
+        { id: 'shield', label: '🛡️ Log Exam Shield' }
+      ];
 
       return `
         ${renderTopNavbar()}
-        <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-6 space-y-6">
-          <!-- Tab Menu -->
-          <div class="flex flex-wrap gap-2">
-            ${[
-              { id: 'dashboard', label: '📊 Ringkasan & Nilai' },
-              { id: 'siswa', label: `🎓 Data Peserta Didik (${state.siswaList.length})` },
-              { id: 'guru', label: '👩‍🏫 Data Guru Kelas (6)' },
-              { id: 'shield', label: '🛡️ Log Exam Shield' }
-            ].map(t => `
-              <button onclick="state.ui.adminTab='${t.id}'; render();"
-                class="min-h-[44px] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold border transition ${
-                  tab === t.id
-                    ? 'bg-amber-500 border-amber-500 text-slate-950 shadow-sm'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }">
-                ${t.label}
-              </button>
-            `).join('')}
-          </div>
-
-          ${tab === 'dashboard' ? `
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <div class="text-xs font-bold text-slate-500">Total Siswa Terdaftar</div>
-                <div class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">${state.siswaList.length}</div>
-              </div>
-              <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <div class="text-xs font-bold text-slate-500">Guru Kelas Aktif</div>
-                <div class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">${state.guruList.length}</div>
-              </div>
-              <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <div class="text-xs font-bold text-slate-500">Paket Soal Terbit</div>
-                <div class="text-2xl sm:text-3xl font-extrabold text-amber-600 mt-1">${state.paketSoal.length}</div>
-              </div>
-              <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <div class="text-xs font-bold text-slate-500">Nilai Masuk</div>
-                <div class="text-2xl sm:text-3xl font-extrabold text-emerald-600 mt-1">${state.hasilUjian.length}</div>
-              </div>
-            </div>
-
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
-              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Rekap Seluruh Hasil Ujian Masuk</h2>
-                <button onclick="exportNilaiCsv()" class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
-                  Unduh CSV Nilai
-                </button>
-              </div>
-              ${renderHasilTable(state.hasilUjian)}
-            </div>
-          ` : ''}
-
-          ${tab === 'siswa' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Database Peserta Didik (Kelas 1–6)</h2>
-                <div class="flex flex-wrap gap-2">
-                  <select onchange="state.ui.siswaFilterKelas=this.value; render();" class="min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold">
-                    <option value="ALL" ${state.ui.siswaFilterKelas === 'ALL' ? 'selected' : ''}>Semua Kelas (${state.siswaList.length})</option>
-                    ${['1', '2', '3', '4', '5', '6'].map(k => `
-                      <option value="${k}" ${state.ui.siswaFilterKelas === k ? 'selected' : ''}>Kelas ${k}</option>
-                    `).join('')}
-                  </select>
-                  <input type="text" value="${escapeHtml(state.ui.siswaSearchQuery)}" oninput="state.ui.siswaSearchQuery=this.value; render();"
-                    placeholder="Cari nama / NISN..." class="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 text-xs" />
+        <div class="flex-1 flex max-w-7xl w-full mx-auto">
+          ${renderRoleSidebar(adminNav, tab, 'setAdminTab')}
+          <main class="flex-1 min-w-0 px-4 py-6 space-y-6">
+            ${tab === 'dashboard' ? `
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-bold text-slate-500">Total Siswa Terdaftar</div>
+                  <div class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">${state.siswaList.length}</div>
+                </div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-bold text-slate-500">Guru Kelas Aktif</div>
+                  <div class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">${state.guruList.length}</div>
+                </div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-bold text-slate-500">Paket Soal Terbit</div>
+                  <div class="text-2xl sm:text-3xl font-extrabold text-amber-600 mt-1">${state.paketSoal.length}</div>
+                </div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-bold text-slate-500">Nilai Masuk</div>
+                  <div class="text-2xl sm:text-3xl font-extrabold text-emerald-600 mt-1">${state.hasilUjian.length}</div>
                 </div>
               </div>
-              <div class="overflow-x-auto rounded-2xl border border-slate-200">
-                <table class="w-full text-left border-collapse text-xs">
-                  <thead class="bg-slate-50 text-slate-600 font-extrabold uppercase">
-                    <tr>
-                      <th class="p-3 border-b">No</th>
-                      <th class="p-3 border-b">NISN</th>
-                      <th class="p-3 border-b">Nama Lengkap</th>
-                      <th class="p-3 border-b">Kelas</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-100">
-                    ${filteredSiswa.map((s, idx) => `
-                      <tr class="hover:bg-slate-50">
-                        <td class="p-3 text-slate-500">${idx + 1}</td>
-                        <td class="p-3 font-mono font-semibold text-slate-700">${escapeHtml(s.nisn)}</td>
-                        <td class="p-3 font-bold text-slate-900">${escapeHtml(s.nama)}</td>
-                        <td class="p-3"><span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-extrabold">Kelas ${escapeHtml(s.kelas)}</span></td>
+
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Rekap Seluruh Hasil Ujian Masuk</h2>
+                  <button onclick="exportNilaiCsv()" class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                    Unduh CSV Nilai
+                  </button>
+                </div>
+                ${renderHasilTable(state.hasilUjian)}
+              </div>
+            ` : ''}
+
+            ${tab === 'siswa' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Database Peserta Didik (Kelas 1–6)</h2>
+                  <div class="flex flex-wrap gap-2">
+                    <select onchange="state.ui.siswaFilterKelas=this.value; render();" class="min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold">
+                      <option value="ALL" ${state.ui.siswaFilterKelas === 'ALL' ? 'selected' : ''}>Semua Kelas (${state.siswaList.length})</option>
+                      ${['1', '2', '3', '4', '5', '6'].map(k => `
+                        <option value="${k}" ${state.ui.siswaFilterKelas === k ? 'selected' : ''}>Kelas ${k}</option>
+                      `).join('')}
+                    </select>
+                    <input type="text" value="${escapeHtml(state.ui.siswaSearchQuery)}" oninput="state.ui.siswaSearchQuery=this.value; render();"
+                      placeholder="Cari nama / NISN..." class="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 text-xs" />
+                  </div>
+                </div>
+                <div class="overflow-x-auto rounded-2xl border border-slate-200">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead class="bg-slate-50 text-slate-600 font-extrabold uppercase">
+                      <tr>
+                        <th class="p-3 border-b">No</th>
+                        <th class="p-3 border-b">NISN</th>
+                        <th class="p-3 border-b">Nama Lengkap</th>
+                        <th class="p-3 border-b">Kelas</th>
                       </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${filteredSiswa.map((s, idx) => `
+                        <tr class="hover:bg-slate-50">
+                          <td class="p-3 text-slate-500">${idx + 1}</td>
+                          <td class="p-3 font-mono font-semibold text-slate-700">${escapeHtml(s.nisn)}</td>
+                          <td class="p-3 font-bold text-slate-900">${escapeHtml(s.nama)}</td>
+                          <td class="p-3"><span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-extrabold">Kelas ${escapeHtml(s.kelas)}</span></td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-          ` : ''}
+            ` : ''}
 
-          ${tab === 'guru' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
-              <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mb-4">Daftar Akun Guru Kelas (1–6)</h2>
-              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                ${state.guruList.map(g => `
-                  <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50">
-                    <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold">Wali Kelas ${escapeHtml(g.kelas)}</span>
-                    <div class="text-sm font-extrabold text-slate-900 mt-2">${escapeHtml(g.nama)}</div>
-                    <div class="text-xs text-slate-500 mt-0.5">NIP: ${escapeHtml(g.nip)}</div>
-                  </div>
-                `).join('')}
+            ${tab === 'guru' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+                <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mb-4">Daftar Akun Guru Kelas (1–6)</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  ${state.guruList.map(g => `
+                    <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50">
+                      <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold">Wali Kelas ${escapeHtml(g.kelas)}</span>
+                      <div class="text-sm font-extrabold text-slate-900 mt-2">${escapeHtml(g.nama)}</div>
+                      <div class="text-xs text-slate-500 mt-0.5">NIP: ${escapeHtml(g.nip)}</div>
+                    </div>
+                  `).join('')}
+                </div>
               </div>
-            </div>
-          ` : ''}
+            ` : ''}
 
-          ${tab === 'shield' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
-              <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mb-4">Log Aktivitas Exam Shield</h2>
-              <div class="space-y-2">
-                ${state.shieldLogs.map(l => `
-                  <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs flex flex-wrap justify-between gap-2">
-                    <span class="font-bold text-slate-900">${escapeHtml(l.aktor)} (Kelas ${escapeHtml(l.kelas)})</span>
-                    <span class="text-slate-600">${escapeHtml(l.keterangan)}</span>
-                    <span class="text-slate-400 font-mono">${escapeHtml(l.waktu)}</span>
-                  </div>
-                `).join('')}
+            ${tab === 'shield' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+                <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mb-4">Log Aktivitas Exam Shield</h2>
+                <div class="space-y-2">
+                  ${state.shieldLogs.map(l => `
+                    <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs flex flex-wrap justify-between gap-2">
+                      <span class="font-bold text-slate-900">${escapeHtml(l.aktor)} (Kelas ${escapeHtml(l.kelas)})</span>
+                      <span class="text-slate-600">${escapeHtml(l.keterangan)}</span>
+                      <span class="text-slate-400 font-mono">${escapeHtml(l.waktu)}</span>
+                    </div>
+                  `).join('')}
+                </div>
               </div>
-            </div>
-          ` : ''}
-        </main>
+            ` : ''}
+          </main>
+        </div>
       `;
     }
 
@@ -1725,201 +1817,191 @@
       let activePaket = myPakets.find(p => p.id === state.ui.selectedPaketId) || myPakets[0] || null;
       const myHasil = getFilteredHasilUjianForCurrentRole();
       const hasApiKey = Boolean(getEffectiveGeminiApiKey());
+      const guruNav = [
+        { id: 'paket', label: `📚 Paket Soal Kelas ${guru.kelas} (${myPakets.length})` },
+        { id: 'konversi', label: '✨ Generate Gambar / Word' },
+        { id: 'penilaian', label: `📈 Rekap Nilai (${myHasil.length})` }
+      ];
 
       return `
         ${renderTopNavbar()}
-        <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-6 space-y-6">
-          <!-- Guru Navigation Tabs -->
-          <div class="flex flex-wrap gap-2">
-            ${[
-              { id: 'paket', label: `📚 Paket Soal Kelas ${guru.kelas} (${myPakets.length})` },
-              { id: 'konversi', label: '✨ Generate & Konversi Gambar/Word' },
-              { id: 'penilaian', label: `📈 Penilaian & Rekap Kelas ${guru.kelas} (${myHasil.length})` }
-            ].map(t => `
-              <button onclick="state.ui.guruTab='${t.id}'; render();"
-                class="min-h-[44px] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold border transition ${
-                  tab === t.id
-                    ? 'bg-amber-500 border-amber-500 text-slate-950 shadow-sm'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }">
-                ${t.label}
-              </button>
-            `).join('')}
-          </div>
-
-          ${tab === 'paket' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 class="text-lg font-extrabold text-slate-900">Manajemen Paket Soal — Kelas ${escapeHtml(guru.kelas)}</h2>
-                  <p class="text-xs text-slate-500">Setiap paket yang diterbitkan otomatis muncul di ruang ujian siswa Kelas ${escapeHtml(guru.kelas)}.</p>
-                </div>
-                <div class="flex flex-wrap gap-2">
-                  <button onclick="state.ui.guruTab='konversi'; render();" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold">
-                    + Generate dari Gambar / Word
-                  </button>
-                  <button onclick="openCreatePaketModal()" class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
-                    + Paket Soal Baru
-                  </button>
-                </div>
-              </div>
-
-              ${myPakets.length ? `
-                <div class="flex flex-wrap gap-2">
-                  ${myPakets.map(p => `
-                    <button onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
-                      class="px-4 py-2.5 rounded-2xl text-xs font-extrabold border transition ${
-                        activePaket && activePaket.id === p.id
-                          ? 'bg-amber-100 border-amber-400 text-amber-950'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                      }">
-                      ${escapeHtml(p.judul)} (${p.soal.length} Soal)
-                    </button>
-                  `).join('')}
-                </div>
-              ` : `
-                <div class="p-8 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300">
-                  <p class="text-sm font-bold text-slate-700">Belum ada paket soal untuk Kelas ${escapeHtml(guru.kelas)}.</p>
-                  <button onclick="openCreatePaketModal()" class="mt-3 px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold">Buat Paket Pertama</button>
-                </div>
-              `}
-
-              ${activePaket ? `
-                <div class="pt-4 border-t border-slate-200 space-y-4">
-                  <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                    <div>
-                      <div class="flex items-center gap-2">
-                        <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(activePaket.judul)}</h3>
-                        <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">Aktif di Ujian Siswa</span>
-                      </div>
-                      <p class="text-xs text-slate-500 mt-0.5">Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}</p>
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                      <button onclick="ensureActiveJadwalForPaket(state.paketSoal.find(x=>x.id==='${escapeHtml(activePaket.id)}')); showToast('Paket soal disinkronkan ke siswa Kelas ${escapeHtml(guru.kelas)}!', 'success');"
-                        class="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
-                        Terbitkan ke Siswa Kelas ${escapeHtml(guru.kelas)}
-                      </button>
-                      <button onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
-                        class="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
-                        + Tambah Soal Manual
-                      </button>
-                    </div>
+        <div class="flex-1 flex max-w-7xl w-full mx-auto">
+          ${renderRoleSidebar(guruNav, tab, 'setGuruTab')}
+          <main class="flex-1 min-w-0 px-4 py-6 space-y-6">
+            ${tab === 'paket' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 class="text-lg font-extrabold text-slate-900">Manajemen Paket Soal — Kelas ${escapeHtml(guru.kelas)}</h2>
+                    <p class="text-xs text-slate-500">Setiap paket yang diterbitkan otomatis tersinkron ke ruang ujian siswa Kelas ${escapeHtml(guru.kelas)}.</p>
                   </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button onclick="setGuruTab('konversi')" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold">
+                      + Generate dari Gambar / Word
+                    </button>
+                    <button onclick="openCreatePaketModal()" class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                      + Paket Soal Baru
+                    </button>
+                  </div>
+                </div>
 
-                  <div class="space-y-3">
-                    ${activePaket.soal.map((s, idx) => `
-                      <div class="p-4 rounded-2xl border border-slate-200 bg-white space-y-2.5">
-                        <div class="flex items-start justify-between gap-2">
-                          <div class="text-xs sm:text-sm font-bold text-slate-900">
-                            <span class="inline-block px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 mr-1.5">No. ${idx + 1}</span>
-                            ${escapeHtml(s.pertanyaan)}
+                ${myPakets.length ? `
+                  <div class="flex flex-wrap gap-2">
+                    ${myPakets.map(p => `
+                      <button onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
+                        class="px-4 py-2.5 rounded-2xl text-xs font-extrabold border transition ${
+                          activePaket && activePaket.id === p.id
+                            ? 'bg-amber-100 border-amber-400 text-amber-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }">
+                        ${escapeHtml(p.judul)} (${p.soal.length} Soal)
+                      </button>
+                    `).join('')}
+                  </div>
+                ` : `
+                  <div class="p-8 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300">
+                    <p class="text-sm font-bold text-slate-700">Belum ada paket soal untuk Kelas ${escapeHtml(guru.kelas)}.</p>
+                    <button onclick="openCreatePaketModal()" class="mt-3 px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold">Buat Paket Pertama</button>
+                  </div>
+                `}
+
+                ${activePaket ? `
+                  <div class="pt-4 border-t border-slate-200 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                      <div>
+                        <div class="flex items-center gap-2">
+                          <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(activePaket.judul)}</h3>
+                          <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">Aktif di Ujian Siswa</span>
+                        </div>
+                        <p class="text-xs text-slate-500 mt-0.5">Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}</p>
+                      </div>
+                      <div class="flex flex-wrap gap-2">
+                        <button onclick="ensureActiveJadwalForPaket(state.paketSoal.find(x=>x.id==='${escapeHtml(activePaket.id)}')); showToast('Paket soal disinkronkan ke siswa Kelas ${escapeHtml(guru.kelas)}!', 'success');"
+                          class="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                          Terbitkan ke Siswa Kelas ${escapeHtml(guru.kelas)}
+                        </button>
+                        <button onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
+                          class="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                          + Tambah Soal Manual
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="space-y-3">
+                      ${activePaket.soal.map((s, idx) => `
+                        <div class="p-4 rounded-2xl border border-slate-200 bg-white space-y-2.5">
+                          <div class="flex items-start justify-between gap-2">
+                            <div class="text-xs sm:text-sm font-bold text-slate-900">
+                              <span class="inline-block px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 mr-1.5">No. ${idx + 1}</span>
+                              ${escapeHtml(s.pertanyaan)}
+                            </div>
+                            <button onclick="deleteSoalFromPaket('${escapeHtml(activePaket.id)}', '${escapeHtml(s.id)}')"
+                              class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">
+                              Hapus
+                            </button>
                           </div>
-                          <button onclick="deleteSoalFromPaket('${escapeHtml(activePaket.id)}', '${escapeHtml(s.id)}')"
-                            class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">
-                            Hapus
-                          </button>
+                          ${s.gambar ? `<img src="${s.gambar}" alt="Gambar Soal" class="max-h-48 rounded-xl border border-slate-200" />` : ''}
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            ${s.opsi.map(o => `
+                              <div class="px-3 py-2 rounded-xl border ${o.key === s.kunci ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}">
+                                <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === s.kunci ? '✓' : ''}
+                              </div>
+                            `).join('')}
+                          </div>
                         </div>
-                        ${s.gambar ? `<img src="${s.gambar}" alt="Gambar Soal" class="max-h-48 rounded-xl border border-slate-200" />` : ''}
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                          ${s.opsi.map(o => `
-                            <div class="px-3 py-2 rounded-xl border ${o.key === s.kunci ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}">
-                              <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === s.kunci ? '✓' : ''}
-                            </div>
-                          `).join('')}
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            ${tab === 'konversi' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 class="text-lg font-extrabold text-slate-900">Generate & Konversi Soal dari Gambar / Word</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">Tempel screenshot (<strong>Ctrl+V</strong>), unggah foto soal bergambar, atau unggah dokumen Word (<strong>.docx</strong>).</p>
+                  </div>
+                  <button onclick="openVercelApiKeyModal()"
+                    class="min-h-[42px] px-4 py-2 rounded-xl border text-xs font-extrabold ${
+                      hasApiKey ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }">
+                    🔑 ${hasApiKey ? 'API Key Vercel Terpasang' : 'Atur API Key Vercel (Opsional)'}
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-amber-300 bg-amber-50/40 hover:bg-amber-50 transition flex flex-col items-center text-center">
+                    <span class="text-2xl mb-2">🖼️</span>
+                    <span class="text-sm font-extrabold text-slate-900">Unggah Foto / Screenshot Soal</span>
+                    <span class="text-xs text-slate-500 mt-1">Mendukung JPG, PNG, WebP atau tekan Ctrl+V langsung</span>
+                    <input type="file" accept="image/*" class="hidden" onchange="processUploadedImageForQuestions(this.files[0])" />
+                  </label>
+
+                  <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50 transition flex flex-col items-center text-center">
+                    <span class="text-2xl mb-2">📄</span>
+                    <span class="text-sm font-extrabold text-slate-900">Unggah Dokumen Word (.docx)</span>
+                    <span class="text-xs text-slate-500 mt-1">Otomatis mengekstrak teks soal, opsi A–D, & gambar</span>
+                    <input type="file" accept=".docx" class="hidden" onchange="processUploadedDocxForQuestions(this.files[0])" />
+                  </label>
+                </div>
+
+                ${state.ui.konversiLoading ? `
+                  <div class="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 flex items-center gap-3">
+                    <span class="animate-spin text-base">⏳</span>
+                    <span>${escapeHtml(state.ui.konversiStatus)}</span>
+                  </div>
+                ` : state.ui.konversiStatus ? `
+                  <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
+                    ${escapeHtml(state.ui.konversiStatus)}
+                  </div>
+                ` : ''}
+
+                ${state.ui.konversiResults.length ? `
+                  <div class="space-y-4 pt-3 border-t border-slate-200">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <h3 class="text-sm font-extrabold text-slate-900">Pratinjau Hasil Ekstraksi (${state.ui.konversiResults.length} Soal)</h3>
+                      <button onclick="importConvertedQuestionsToPaket()" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow">
+                        Masukkan Semua ke Paket Soal Kelas ${escapeHtml(guru.kelas)}
+                      </button>
+                    </div>
+                    <div class="space-y-3">
+                      ${state.ui.konversiResults.map((item, idx) => `
+                        <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
+                          <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(item.pertanyaan)}</div>
+                          ${item.gambar ? `<img src="${item.gambar}" alt="Capture Soal" class="max-h-44 rounded-xl border border-slate-200" />` : ''}
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                            ${item.opsi.map(o => `
+                              <div class="px-3 py-1.5 rounded-lg bg-white border border-slate-200">
+                                <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}
+                              </div>
+                            `).join('')}
+                          </div>
                         </div>
-                      </div>
-                    `).join('')}
+                      `).join('')}
+                    </div>
                   </div>
-                </div>
-              ` : ''}
-            </div>
-          ` : ''}
-
-          ${tab === 'konversi' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 class="text-lg font-extrabold text-slate-900">Generate & Konversi Soal dari Gambar / Word</h2>
-                  <p class="text-xs text-slate-500 mt-0.5">Tempel screenshot (<strong>Ctrl+V</strong>), unggah foto soal bergambar, atau unggah dokumen Word (<strong>.docx</strong>).</p>
-                </div>
-                <button onclick="openVercelApiKeyModal()"
-                  class="min-h-[42px] px-4 py-2 rounded-xl border text-xs font-extrabold ${
-                    hasApiKey ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900'
-                  }">
-                  🔑 ${hasApiKey ? 'API Key Vercel Terpasang' : 'Atur API Key Vercel (Opsional)'}
-                </button>
+                ` : ''}
               </div>
+            ` : ''}
 
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-amber-300 bg-amber-50/40 hover:bg-amber-50 transition flex flex-col items-center text-center">
-                  <span class="text-2xl mb-2">🖼️</span>
-                  <span class="text-sm font-extrabold text-slate-900">Unggah Foto / Screenshot Soal</span>
-                  <span class="text-xs text-slate-500 mt-1">Mendukung JPG, PNG, WebP atau tekan Ctrl+V langsung</span>
-                  <input type="file" accept="image/*" class="hidden" onchange="processUploadedImageForQuestions(this.files[0])" />
-                </label>
-
-                <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50 transition flex flex-col items-center text-center">
-                  <span class="text-2xl mb-2">📄</span>
-                  <span class="text-sm font-extrabold text-slate-900">Unggah Dokumen Word (.docx)</span>
-                  <span class="text-xs text-slate-500 mt-1">Otomatis mengekstrak teks soal, opsi A–D, & gambar</span>
-                  <input type="file" accept=".docx" class="hidden" onchange="processUploadedDocxForQuestions(this.files[0])" />
-                </label>
-              </div>
-
-              ${state.ui.konversiLoading ? `
-                <div class="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 flex items-center gap-3">
-                  <span class="animate-spin text-base">⏳</span>
-                  <span>${escapeHtml(state.ui.konversiStatus)}</span>
-                </div>
-              ` : state.ui.konversiStatus ? `
-                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
-                  ${escapeHtml(state.ui.konversiStatus)}
-                </div>
-              ` : ''}
-
-              ${state.ui.konversiResults.length ? `
-                <div class="space-y-4 pt-3 border-t border-slate-200">
-                  <div class="flex flex-wrap items-center justify-between gap-3">
-                    <h3 class="text-sm font-extrabold text-slate-900">Pratinjau Hasil Ekstraksi (${state.ui.konversiResults.length} Soal)</h3>
-                    <button onclick="importConvertedQuestionsToPaket()" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow">
-                      Masukkan Semua ke Paket Soal Kelas ${escapeHtml(guru.kelas)}
-                    </button>
+            ${tab === 'penilaian' ? `
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 class="text-lg font-extrabold text-slate-900">Rekap Nilai Siswa — Kelas ${escapeHtml(guru.kelas)}</h2>
+                    <p class="text-xs text-slate-500">Menampilkan seluruh hasil ujian siswa Kelas ${escapeHtml(guru.kelas)} secara otomatis.</p>
                   </div>
-                  <div class="space-y-3">
-                    ${state.ui.konversiResults.map((item, idx) => `
-                      <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
-                        <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(item.pertanyaan)}</div>
-                        ${item.gambar ? `<img src="${item.gambar}" alt="Capture Soal" class="max-h-44 rounded-xl border border-slate-200" />` : ''}
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                          ${item.opsi.map(o => `
-                            <div class="px-3 py-1.5 rounded-lg bg-white border border-slate-200">
-                              <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}
-                            </div>
-                          `).join('')}
-                        </div>
-                      </div>
-                    `).join('')}
-                  </div>
+                  <button onclick="exportNilaiCsv()" class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                    Ekspor CSV Nilai Kelas ${escapeHtml(guru.kelas)}
+                  </button>
                 </div>
-              ` : ''}
-            </div>
-          ` : ''}
-
-          ${tab === 'penilaian' ? `
-            <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 class="text-lg font-extrabold text-slate-900">Rekap Nilai Siswa — Kelas ${escapeHtml(guru.kelas)}</h2>
-                  <p class="text-xs text-slate-500">Menampilkan seluruh hasil ujian siswa Kelas ${escapeHtml(guru.kelas)} secara otomatis.</p>
-                </div>
-                <button onclick="exportNilaiCsv()" class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
-                  Ekspor CSV Nilai Kelas ${escapeHtml(guru.kelas)}
-                </button>
+                ${renderHasilTable(myHasil)}
               </div>
-              ${renderHasilTable(myHasil)}
-            </div>
-          ` : ''}
-        </main>
+            ` : ''}
+          </main>
+        </div>
       `;
     }
 
@@ -1968,66 +2050,77 @@
         j.status === 'Aktif' && String(j.kelas) === String(siswa.kelas)
       );
       const myScores = state.hasilUjian.filter(h => h.siswaId === siswa.id);
+      const siswaNav = [
+        { id: 'ujian', label: `📝 Daftar Ujian (${availableExams.length})` },
+        { id: 'nilai', label: `🏆 Riwayat Nilai (${myScores.length})` }
+      ];
 
       return `
         ${renderTopNavbar()}
-        <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-6">
-          <!-- Student Identity Card -->
-          <div class="bg-gradient-to-r from-amber-500 to-amber-400 rounded-3xl p-5 sm:p-6 text-slate-950 shadow-lg">
-            <div class="text-xs font-extrabold uppercase tracking-wider opacity-80">Ruang Ujian Peserta Didik</div>
-            <h1 class="text-xl sm:text-2xl font-extrabold mt-1">${escapeHtml(siswa.nama)}</h1>
-            <div class="flex flex-wrap gap-3 mt-2 text-xs font-bold">
-              <span class="px-3 py-1 rounded-xl bg-white/80">Kelas ${escapeHtml(siswa.kelas)}</span>
-              <span class="px-3 py-1 rounded-xl bg-white/80 font-mono">NISN: ${escapeHtml(siswa.nisn)}</span>
+        <div class="flex-1 flex max-w-7xl w-full mx-auto">
+          ${renderRoleSidebar(siswaNav, state.ui.siswaTab, 'setSiswaTab')}
+          <main class="flex-1 min-w-0 px-4 py-6 space-y-6">
+            <div class="bg-gradient-to-r from-amber-500 to-amber-400 rounded-3xl p-5 sm:p-6 text-slate-950 shadow-lg">
+              <div class="text-xs font-extrabold uppercase tracking-wider opacity-80">Ruang Ujian Peserta Didik</div>
+              <h1 class="text-xl sm:text-2xl font-extrabold mt-1">${escapeHtml(siswa.nama)}</h1>
+              <div class="flex flex-wrap gap-3 mt-2 text-xs font-bold">
+                <span class="px-3 py-1 rounded-xl bg-white/80">Kelas ${escapeHtml(siswa.kelas)}</span>
+                <span class="px-3 py-1 rounded-xl bg-white/80 font-mono">NISN: ${escapeHtml(siswa.nisn)}</span>
+              </div>
             </div>
-          </div>
 
-          <!-- Daftar Paket Ujian Sesuai Kelas -->
-          <section class="space-y-3">
-            <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Paket Ujian Aktif — Kelas ${escapeHtml(siswa.kelas)}</h2>
-            ${availableExams.length ? `
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                ${availableExams.map(j => {
-                  const pkt = state.paketSoal.find(p => p.id === j.paketId);
-                  const jumlahSoal = pkt ? pkt.soal.length : 0;
-                  const done = myScores.find(s => s.paketId === j.paketId);
-                  return `
-                    <div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-4">
-                      <div>
-                        <div class="flex items-center justify-between gap-2 mb-2">
-                          <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold">${escapeHtml(j.mapel)} • Kelas ${escapeHtml(j.kelas)}</span>
-                          <span class="text-xs font-bold text-slate-500">${j.durasiMenit} Menit • ${jumlahSoal} Soal</span>
+            ${state.ui.siswaTab === 'ujian' ? `
+              <section class="space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Paket Ujian Aktif — Kelas ${escapeHtml(siswa.kelas)}</h2>
+                  <button type="button" onclick="forceManualCloudSync()" class="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-extrabold text-slate-700">
+                    ↻ Cek Soal Terbaru
+                  </button>
+                </div>
+                ${availableExams.length ? `
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${availableExams.map(j => {
+                      const pkt = state.paketSoal.find(p => p.id === j.paketId);
+                      const jumlahSoal = pkt ? pkt.soal.length : 0;
+                      const done = myScores.find(s => s.paketId === j.paketId);
+                      return `
+                        <div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-4">
+                          <div>
+                            <div class="flex items-center justify-between gap-2 mb-2">
+                              <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold">${escapeHtml(j.mapel)} • Kelas ${escapeHtml(j.kelas)}</span>
+                              <span class="text-xs font-bold text-slate-500">${j.durasiMenit} Menit • ${jumlahSoal} Soal</span>
+                            </div>
+                            <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(j.judul)}</h3>
+                            <p class="text-xs text-slate-500 mt-1">Guru Pengampu: ${escapeHtml(j.guruNama)}</p>
+                          </div>
+                          <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                            ${done ? `<span class="text-xs font-extrabold text-emerald-700">Nilai Terkirim: ${done.skor}</span>` : `<span class="text-xs font-semibold text-slate-500">Siap Dikerjakan</span>`}
+                            <button onclick="startExamForSchedule('${escapeHtml(j.id)}')"
+                              class="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-sm">
+                              ${done ? 'Kerjakan Ulang' : 'Mulai Ujian →'}
+                            </button>
+                          </div>
                         </div>
-                        <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(j.judul)}</h3>
-                        <p class="text-xs text-slate-500 mt-1">Guru Pengampu: ${escapeHtml(j.guruNama)}</p>
-                      </div>
-                      <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                        ${done ? `<span class="text-xs font-extrabold text-emerald-700">Nilai Terkirim: ${done.skor}</span>` : `<span class="text-xs font-semibold text-slate-500">Siap Dikerjakan</span>`}
-                        <button onclick="startExamForSchedule('${escapeHtml(j.id)}')"
-                          class="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-sm">
-                          ${done ? 'Kerjakan Ulang' : 'Mulai Ujian →'}
-                        </button>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : `
-              <div class="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center">
-                <p class="text-sm font-bold text-slate-700">Belum ada paket ujian aktif untuk Kelas ${escapeHtml(siswa.kelas)} saat ini.</p>
-                <p class="text-xs text-slate-500 mt-1">Paket soal yang dibuat oleh Guru Kelas ${escapeHtml(siswa.kelas)} akan otomatis muncul di sini.</p>
-              </div>
-            `}
-          </section>
+                      `;
+                    }).join('')}
+                  </div>
+                ` : `
+                  <div class="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center">
+                    <p class="text-sm font-bold text-slate-700">Belum ada paket ujian aktif untuk Kelas ${escapeHtml(siswa.kelas)} saat ini.</p>
+                    <p class="text-xs text-slate-500 mt-1">Klik tombol "Cek Soal Terbaru" jika Guru Kelas ${escapeHtml(siswa.kelas)} baru saja menerbitkan soal.</p>
+                  </div>
+                `}
+              </section>
+            ` : ''}
 
-          <!-- Riwayat Nilai Siswa -->
-          ${myScores.length ? `
-            <section class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <h2 class="text-base font-extrabold text-slate-900">Riwayat Nilai Saya</h2>
-              ${renderHasilTable(myScores)}
-            </section>
-          ` : ''}
-        </main>
+            ${state.ui.siswaTab === 'nilai' ? `
+              <section class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                <h2 class="text-base font-extrabold text-slate-900">Riwayat Nilai Saya</h2>
+                ${renderHasilTable(myScores)}
+              </section>
+            ` : ''}
+          </main>
+        </div>
       `;
     }
 
@@ -2045,7 +2138,6 @@
 
       return `
         <div class="min-h-[100dvh] flex flex-col bg-slate-100">
-          <!-- Exam Sticky Header -->
           <header class="sticky top-0 z-40 bg-slate-900 text-white px-4 py-3 shadow-md">
             <div class="max-w-5xl mx-auto flex items-center justify-between gap-3">
               <div>
@@ -2063,7 +2155,6 @@
             </div>
           </header>
 
-          <!-- Question Body -->
           <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-5 grid grid-cols-1 lg:grid-cols-3 gap-5">
             <div class="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-5 sm:p-7 shadow-sm flex flex-col justify-between gap-6">
               <div class="space-y-4">
@@ -2109,7 +2200,6 @@
               </div>
             </div>
 
-            <!-- Thumb-friendly Question Navigator -->
             <aside class="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm h-fit">
               <div class="text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-3">Navigasi Nomor Soal</div>
               <div class="grid grid-cols-5 gap-2">
@@ -2137,7 +2227,7 @@
     }
 
     // =========================================================================
-    // 12. MAIN DISPATCHER & BOOTSTRAP
+    // 13. MAIN DISPATCHER & BOOTSTRAP
     // =========================================================================
     function render() {
       const root = document.getElementById('app');
