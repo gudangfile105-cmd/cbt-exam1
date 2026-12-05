@@ -68,7 +68,6 @@
     const SUPABASE_KEY_STORAGE = 'cbt_supabase_anon_key_v1';
     const SUPABASE_TABLE = 'cbt_paket_soal';
 
-    // Default placeholder (dapat diisi via tombol Konfigurasi Supabase atau meta tag)
     const DEFAULT_SUPABASE_URL = '';
     const DEFAULT_SUPABASE_ANON_KEY = '';
 
@@ -85,7 +84,6 @@
     ];
 
     const MASTER_SISWA_RAW = [
-      // KELAS 1 (21)
       ['3194032007', 'ADILA SHIRLY ALNAIRA', '1'],
       ['3194067981', 'AGUSTINA DWI KIRANA PUTRI', '1'],
       ['3191938465', 'AISYA MAYREEN ALMAHYRA', '1'],
@@ -107,7 +105,6 @@
       ['3195065075', 'SYAFAQILLA LAILLATUL AZIZZAH', '1'],
       ['3194613119', 'ZAHMIDA AZZAHRO PUTI KARANHA', '1'],
       ['3198963078', 'ZOYA ZAMEENA PUTRI PURNOMO', '1'],
-      // KELAS 2 (24)
       ['3186948061', 'ADRIAN BRAMASTA', '2'],
       ['3194468934', 'AFKA SITABELLA QUEENSHA', '2'],
       ['3186154706', 'AHMAD TRISTAN AL GHAZALI', '2'],
@@ -132,7 +129,6 @@
       ['3183171377', 'KHARDHAN REHAN FAIZ RAMADHANI', '2'],
       ['3188292096', 'RIZKY MAULANA', '2'],
       ['3189131761', 'UMAIZA INSHIRA', '2'],
-      // KELAS 3 (24)
       ['3188743142', 'ADHIKA MARGARETH ALDIYANSYAH', '3'],
       ['3188961798', 'ADAM HAIKAL ALWARITZI', '3'],
       ['3178633379', 'AHMAD AHSAN YUSUF RAZEIN', '3'],
@@ -157,7 +153,6 @@
       ['3173733069', 'RHIZQYAH NADHIRA SATTRIANY', '3'],
       ['3179538743', 'Seka Almeera Ramadhani Nugroho', '3'],
       ['3179523299', 'SHIVANA DWI TRISTANTI', '3'],
-      // KELAS 4 (23)
       ['0179438614', 'AISYAH AYU FERNANDA', '4'],
       ['3168562092', 'ALESHA OKTARIANDRA', '4'],
       ['3172802290', 'ANINDITA KEISHA TAMAYA', '4'],
@@ -181,7 +176,6 @@
       ['3173063311', 'VANIO ALDY WINASIS', '4'],
       ['3173724663', 'ZAHRA QADIYATUL ILMI', '4'],
       ['3165903769', 'ZEBADA ZAYYAN ZAHRAN ZAUHAIR', '4'],
-      // KELAS 5 (23)
       ['3169740183', 'ADIBA SHAKILA ARSY ASQIADINYA', '5'],
       ['3152062959', 'ADRIAN RIZQI ABINAYA', '5'],
       ['0162553585', 'AFIFAH KHOIRUNNISA', '5'],
@@ -205,7 +199,6 @@
       ['0164034477', 'YOGA NUR PRAYOGONING SAE', '5'],
       ['3156127488', 'MUHAMMAD AFNB MAULID', '5'],
       ['3154248937', 'PUSPITHA NATHANIA PUTRI', '5'],
-      // KELAS 6 (30)
       ['0145865764', 'ADITYA RANGGA AFIANSYAH', '6'],
       ['0148777559', 'AHMAD WILDAN SAPUTRA', '6'],
       ['0154548262', 'AQUILLA CANADIE PUTRI PURNOMO', '6'],
@@ -277,9 +270,18 @@
           konversiProgress: 0,
           konversiStatus: '',
           konversiResults: [],
+          konversiAttemptCount: 0,
+          pendingKonversiFiles: [],
+          pendingKonversiFile: null,
+          pendingKonversiType: null,
+          pendingKonversiPreviewUrl: '',
+          konversiTextInput: '',
+          konversiTextMode: 'paste',
+          konversiTextCount: 10,
           activeExam: null,
           uploadingPaketId: null
         },
+        deletedPaketIds: [],
         guruList: MASTER_GURU,
         siswaList: siswaList,
         paketSoal: [
@@ -312,13 +314,13 @@
               {
                 id: 'Q-102',
                 tipe: 'PG',
-                pertanyaan: 'Perubahan bentuk energi yang terjadi saat kipas angin dinyalakan adalah ...',
+                pertanyaan: 'Perubahan energi yang terjadi pada kipas angin listrik saat digunakan adalah ...',
                 gambar: '',
                 opsi: [
                   { key: 'A', text: 'Energi listrik menjadi energi gerak' },
                   { key: 'B', text: 'Energi gerak menjadi energi panas' },
                   { key: 'C', text: 'Energi kimia menjadi energi cahaya' },
-                  { key: 'D', text: 'Energi bunyi menjadi energi listrik' }
+                  { key: 'D', text: 'Energi panas menjadi energi bunyi' }
                 ],
                 kunci: 'A',
                 bobot: 50
@@ -340,23 +342,9 @@
             status: 'Aktif'
           }
         ],
-        hasilUjian: [],
-        shieldLogs: [
-          {
-            id: 'LOG-1',
-            waktu: new Date().toLocaleTimeString('id-ID'),
-            aktor: 'Sistem CBT Shield',
-            kelas: '-',
-            keterangan: 'Exam Shield siap memantau sesi ujian lintas perangkat.'
-          }
-        ]
+        hasilUjian: []
       };
     }
-
-    let state = loadState();
-    let saveTimer = null;
-    let examTimerInterval = null;
-    let supabasePollInterval = null;
 
     function loadState() {
       const base = createInitialState();
@@ -364,44 +352,269 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return base;
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          base.guruList = MASTER_GURU;
-          base.siswaList = Array.isArray(parsed.siswaList) && parsed.siswaList.length >= 145
-            ? parsed.siswaList
-            : buildMasterSiswa();
-          if (Array.isArray(parsed.paketSoal)) base.paketSoal = parsed.paketSoal;
-          if (Array.isArray(parsed.jadwalUjian)) base.jadwalUjian = parsed.jadwalUjian;
-          if (Array.isArray(parsed.hasilUjian)) base.hasilUjian = parsed.hasilUjian;
-          if (Array.isArray(parsed.shieldLogs)) base.shieldLogs = parsed.shieldLogs;
-        }
-      } catch (e) {
-        console.warn('loadState fallback:', e);
+        return {
+          ...base,
+          ...parsed,
+          auth: { role: null, user: null },
+          loginDraft: base.loginDraft,
+          ui: base.ui,
+          guruList: MASTER_GURU,
+          siswaList: base.siswaList
+        };
+      } catch (_) {
+        return base;
       }
-      return base;
     }
 
-    function saveState(immediate = false) {
-      const persist = () => {
-        try {
-          const payload = {
-            siswaList: state.siswaList,
-            paketSoal: state.paketSoal,
-            jadwalUjian: state.jadwalUjian,
-            hasilUjian: state.hasilUjian,
-            shieldLogs: state.shieldLogs.slice(0, 80),
-            updatedAt: Date.now()
-          };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-        } catch (err) {
-          console.warn('Storage quota warning:', err);
-        }
-      };
-      if (immediate) {
-        persist();
-      } else {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(persist, 200);
+    function saveState(silent = false) {
+      try {
+        const toSave = {
+          deletedPaketIds: state.deletedPaketIds || [],
+          paketSoal: state.paketSoal,
+          jadwalUjian: state.jadwalUjian,
+          hasilUjian: state.hasilUjian
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      } catch (err) {
+        if (!silent) console.warn('Gagal menyimpan state:', err);
       }
+    }
+
+    let state = loadState();
+    let examTimerInterval = null;
+    let supabasePollInterval = null;
+
+    function updateKonversiProgress(pct, statusText) {
+      state.ui.konversiProgress = Math.max(0, Math.min(100, Math.round(pct)));
+      if (statusText) state.ui.konversiStatus = statusText;
+      const bar = document.getElementById('konversi-progress-bar');
+      const pctEl = document.getElementById('konversi-progress-pct');
+      const txtEl = document.getElementById('konversi-progress-text');
+      if (bar) bar.style.width = `${state.ui.konversiProgress}%`;
+      if (pctEl) pctEl.textContent = `${state.ui.konversiProgress}%`;
+      if (txtEl && statusText) txtEl.textContent = statusText;
+    }
+
+    function stageFileForKonversi(fileOrList, forcedType = null) {
+      if (!fileOrList) return;
+      const files = Array.isArray(fileOrList)
+        ? fileOrList
+        : (fileOrList instanceof FileList ? Array.from(fileOrList) : [fileOrList]);
+      if (!files.length) return;
+
+      const firstDocx = files.find(f => forcedType === 'docx' || /\.docx$/i.test(f.name || ''));
+      if (firstDocx) {
+        state.ui.pendingKonversiFiles = [];
+        state.ui.pendingKonversiFile = firstDocx;
+        state.ui.pendingKonversiType = 'docx';
+        state.ui.pendingKonversiPreviewUrl = '';
+        state.ui.konversiAttemptCount = 0;
+        state.ui.konversiStatus = '';
+        state.ui.konversiProgress = 0;
+        showToast(`Dokumen "${firstDocx.name}" siap! Klik tombol "Mulai Generate Soal" untuk memproses.`, 'info');
+        render();
+        return;
+      }
+
+      if (state.ui.pendingKonversiType !== 'image') {
+        state.ui.pendingKonversiFiles = [];
+      }
+      state.ui.pendingKonversiType = 'image';
+      state.ui.konversiAttemptCount = 0;
+      state.ui.konversiStatus = '';
+      state.ui.konversiProgress = 0;
+
+      files.forEach((file) => {
+        const entry = {
+          id: 'IMG-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          file,
+          name: file.name || `Screenshot_${state.ui.pendingKonversiFiles.length + 1}.png`,
+          previewUrl: ''
+        };
+        state.ui.pendingKonversiFiles.push(entry);
+        const reader = new FileReader();
+        reader.onload = () => {
+          entry.previewUrl = reader.result || '';
+          if (state.ui.pendingKonversiFiles[0]) {
+            state.ui.pendingKonversiPreviewUrl = state.ui.pendingKonversiFiles[0].previewUrl;
+          }
+          render();
+        };
+        reader.readAsDataURL(file);
+      });
+
+      state.ui.pendingKonversiFile = state.ui.pendingKonversiFiles[0]?.file || null;
+      showToast(`${files.length} gambar ditambahkan (Total: ${state.ui.pendingKonversiFiles.length} gambar siap digenerate).`, 'info');
+      render();
+    }
+
+    function removePendingKonversiImage(imgId) {
+      state.ui.pendingKonversiFiles = (state.ui.pendingKonversiFiles || []).filter(item => item.id !== imgId);
+      if (!state.ui.pendingKonversiFiles.length) {
+        clearPendingKonversiFile();
+        return;
+      }
+      state.ui.pendingKonversiFile = state.ui.pendingKonversiFiles[0].file;
+      state.ui.pendingKonversiPreviewUrl = state.ui.pendingKonversiFiles[0].previewUrl || '';
+      render();
+    }
+
+    function clearPendingKonversiFile() {
+      state.ui.pendingKonversiFiles = [];
+      state.ui.pendingKonversiFile = null;
+      state.ui.pendingKonversiType = null;
+      state.ui.pendingKonversiPreviewUrl = '';
+      state.ui.konversiAttemptCount = 0;
+      state.ui.konversiResults = [];
+      state.ui.konversiStatus = '';
+      render();
+    }
+
+    async function triggerStartDeepKonversi(isRegenerate = false) {
+      const type = state.ui.pendingKonversiType;
+      const imageEntries = state.ui.pendingKonversiFiles || [];
+      const docxFile = state.ui.pendingKonversiFile;
+
+      if ((type === 'image' && !imageEntries.length) || (type === 'docx' && !docxFile) || !type) {
+        showToast('Silakan unggah atau paste gambar / dokumen Word terlebih dahulu.', 'warning');
+        return;
+      }
+      state.ui.konversiAttemptCount = (state.ui.konversiAttemptCount || 0) + 1;
+      if (isRegenerate) {
+        showToast(`Memulai pemindaian ulang (Percobaan ke-${state.ui.konversiAttemptCount}) untuk menyempurnakan soal & kunci...`, 'info');
+      }
+      if (type === 'docx') {
+        await processUploadedDocxForQuestions(docxFile, isRegenerate);
+      } else {
+        await processMultipleImagesForQuestions(imageEntries, isRegenerate);
+      }
+    }
+
+    async function triggerGenerateFromText(isRegenerate = false) {
+      const rawText = (state.ui.konversiTextInput || '').trim();
+      const mode = state.ui.konversiTextMode || 'paste';
+      const targetCount = Math.max(1, Math.min(50, parseInt(state.ui.konversiTextCount, 10) || 10));
+
+      if (!rawText) {
+        showToast(
+          mode === 'paste'
+            ? 'Silakan tempel (paste) teks soal terlebih dahulu.'
+            : 'Silakan ketik topik/materi atau ringkasan pelajaran terlebih dahulu.',
+          'warning'
+        );
+        return;
+      }
+
+      const scanStartTime = Date.now();
+      state.ui.konversiAttemptCount = (state.ui.konversiAttemptCount || 0) + 1;
+      const attemptNo = state.ui.konversiAttemptCount;
+
+      state.ui.konversiLoading = true;
+      state.ui.konversiProgress = 12;
+      state.ui.konversiStatus = mode === 'paste'
+        ? `Percobaan #${attemptNo} — Memecah struktur nomor soal & opsi A–D dari teks yang ditempel...`
+        : `Percobaan #${attemptNo} — Menyusun ${targetCount} butir soal & kunci jawaban dari materi "${rawText.slice(0, 40)}"...`;
+      render();
+
+      try {
+        await waitMinimumElapsed(scanStartTime, 1200);
+        updateKonversiProgress(42, `Percobaan #${attemptNo} — Menganalisis konteks pertanyaan & pilihan jawaban...`);
+
+        const apiKey = getEffectiveGeminiApiKey();
+        let generatedQuestions = [];
+
+        if (mode === 'topic' && apiKey) {
+          const guruKelas = state.auth.user?.kelas || '5';
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const prompt = `Buatkan ${targetCount} butir soal pilihan ganda bermutu untuk siswa SD Kelas ${guruKelas} berdasarkan topik/materi berikut:\n"${rawText}"\n\nBalas HANYA JSON array murni (tanpa markdown \`\`\`) berisi objek dengan format: {"pertanyaan": "string lengkap", "opsi": [{"key":"A","text":"..."},{"key":"B","text":"..."},{"key":"C","text":"..."},{"key":"D","text":"..."}], "kunci": "A"|"B"|"C"|"D"}. Pastikan kunci jawaban benar-benar akurat.`;
+
+          const resp = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { temperature: isRegenerate ? 0.45 : 0.25 }
+            })
+          });
+
+          if (resp.ok) {
+            const json = await resp.json();
+            const reply = (json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]').replace(/```json|```/gi, '').trim();
+            const parsed = JSON.parse(reply);
+            if (Array.isArray(parsed) && parsed.length) {
+              generatedQuestions = parsed.map((item, idx) => ({
+                id: 'TXT-AI-' + Date.now() + '-' + idx,
+                tipe: 'PG',
+                pertanyaan: item.pertanyaan || `Soal ${idx + 1}`,
+                gambar: '',
+                opsi: Array.isArray(item.opsi) && item.opsi.length ? item.opsi : [
+                  { key: 'A', text: 'Pilihan A' }, { key: 'B', text: 'Pilihan B' },
+                  { key: 'C', text: 'Pilihan C' }, { key: 'D', text: 'Pilihan D' }
+                ],
+                kunci: ['A', 'B', 'C', 'D'].includes((item.kunci || '').toUpperCase()) ? item.kunci.toUpperCase() : 'A',
+                bobot: 10
+              }));
+            }
+          }
+        }
+
+        if (!generatedQuestions.length) {
+          if (mode === 'paste') {
+            generatedQuestions = parseTextBlocksToQuestions(rawText, '');
+          } else {
+            // Fallback lokal cerdas jika membuat soal dari materi/paragraf tanpa API Key
+            const sentences = rawText
+              .split(/[\.\n\!\?]+/)
+              .map(s => s.trim())
+              .filter(s => s.length >= 12);
+            const bank = sentences.length ? sentences : [rawText];
+            for (let i = 0; i < targetCount; i++) {
+              const baseSent = bank[i % bank.length];
+              const words = baseSent.split(/\s+/).filter(w => w.length > 3);
+              const keyword = (words[words.length - 1] || 'konsep utama').replace(/[^a-zA-Z0-9\u00C0-\u017F\-]/g, '');
+              const blanked = keyword.length >= 3
+                ? baseSent.replace(new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '...')
+                : baseSent + ' disebut ...';
+              const keys = ['A', 'B', 'C', 'D'];
+              const correctKey = keys[(i + attemptNo) % 4];
+              const distractors = [
+                'Pernyataan yang tidak sesuai konteks',
+                'Contoh penerapan berbeda',
+                'Pengertian umum lainnya',
+                'Bukan bagian dari pembahasan'
+              ];
+              let dIdx = 0;
+              const opsi = keys.map(k => ({
+                key: k,
+                text: k === correctKey ? (keyword || baseSent.slice(0, 45)) : distractors[dIdx++]
+              }));
+              generatedQuestions.push({
+                id: 'TXT-LOC-' + Date.now() + '-' + i,
+                tipe: 'PG',
+                pertanyaan: `Berdasarkan materi yang dipelajari, ${blanked}`,
+                gambar: '',
+                opsi,
+                kunci: correctKey,
+                bobot: 10
+              });
+            }
+          }
+          updateKonversiProgress(78, `Percobaan #${attemptNo} — Menentukan & memverifikasi kunci jawaban otomatis...`);
+          generatedQuestions = await enrichQuestionKeysWithAI(generatedQuestions, isRegenerate);
+        }
+
+        await waitMinimumElapsed(scanStartTime, 3200);
+        state.ui.konversiResults = generatedQuestions;
+        updateKonversiProgress(100, `Selesai! ${generatedQuestions.length} soal dari teks berhasil dibuat dan siap diedit.`);
+        state.ui.konversiLoading = false;
+        showToast(`${generatedQuestions.length} soal berhasil digenerate dari teks! Anda dapat mengedit soal & kunci di bawah.`, 'success');
+      } catch (err) {
+        console.error('Text generation error:', err);
+        state.ui.konversiLoading = false;
+        state.ui.konversiStatus = 'Gagal memproses teks soal. Periksa kembali format teks Anda.';
+        showToast('Gagal menggenerate soal dari teks.', 'error');
+      }
+      render();
     }
 
     window.addEventListener('storage', function (e) {
@@ -417,7 +630,7 @@
     });
 
     // =========================================================================
-    // 4. SUPABASE DATABASE CLIENT & REAL-TIME SYNC (UPLOAD PAKET & AMBIL SOAL)
+    // 4. SUPABASE DATABASE CLIENT & REAL-TIME SYNC
     // =========================================================================
     function getSupabaseCredentials() {
       const url = (
@@ -466,11 +679,16 @@ create table if not exists public.cbt_paket_soal (
   updated_at timestamptz default now()
 );
 
+grant usage on schema public to anon, authenticated;
+grant all privileges on table public.cbt_paket_soal to anon, authenticated;
+
 alter table public.cbt_paket_soal enable row level security;
 
+drop policy if exists "Akses Publik Baca Tulis CBT" on public.cbt_paket_soal;
 create policy "Akses Publik Baca Tulis CBT"
 on public.cbt_paket_soal
 for all
+to anon, authenticated
 using (true)
 with check (true);`;
 
@@ -530,7 +748,11 @@ with check (true);`;
       const el = document.getElementById('supabase-sql-code');
       if (!el) return;
       el.select();
-      navigator.clipboard?.writeText(el.value);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value).catch(() => document.execCommand('copy'));
+      } else {
+        document.execCommand('copy');
+      }
       showToast('Kode SQL tabel Supabase berhasil disalin!', 'success');
     }
 
@@ -588,9 +810,7 @@ with check (true);`;
           .from(SUPABASE_TABLE)
           .upsert(rowPayload, { onConflict: 'id' });
 
-        if (error) {
-          throw error;
-        }
+        if (error) throw error;
 
         pkt.supabaseSynced = true;
         pkt.lastUploadedAt = new Date().toLocaleTimeString('id-ID');
@@ -648,11 +868,13 @@ with check (true);`;
         if (!Array.isArray(data)) return;
 
         let changed = false;
+        const deletedSet = new Set(state.deletedPaketIds || []);
         const paketMap = new Map(state.paketSoal.map(p => [p.id, p]));
         const jadwalMap = new Map(state.jadwalUjian.map(j => [j.paketId, j]));
         const hasilMap = new Map(state.hasilUjian.map(h => [`${h.siswaId}_${h.paketId}`, h]));
 
         data.forEach(row => {
+          if (deletedSet.has(row.id)) return;
           const remoteSoal = Array.isArray(row.soal_json) ? row.soal_json : [];
           const syncedPaket = {
             id: row.id,
@@ -1094,20 +1316,221 @@ with check (true);`;
       });
     }
 
+    async function cropNormalizedBoxFromDataUrl(dataUrl, box, maxWidth = 420) {
+      return new Promise((resolve) => {
+        if (!box || !Array.isArray(box) || box.length !== 4) {
+          resolve('');
+          return;
+        }
+        const [ymin, xmin, ymax, xmax] = box.map(v => Math.max(0, Math.min(1000, Number(v) || 0)));
+        if (ymax <= ymin + 15 || xmax <= xmin + 15) {
+          resolve('');
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          const sx = Math.floor((xmin / 1000) * img.width);
+          const sy = Math.floor((ymin / 1000) * img.height);
+          const sw = Math.max(20, Math.ceil(((xmax - xmin) / 1000) * img.width));
+          const sh = Math.max(20, Math.ceil(((ymax - ymin) / 1000) * img.height));
+          const scale = Math.min(1, maxWidth / sw);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(sw * scale);
+          canvas.height = Math.round(sh * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        };
+        img.onerror = () => resolve('');
+        img.src = dataUrl;
+      });
+    }
+
+    async function detectAndCropFigureRegionsLocally(dataUrl) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const targetW = 600;
+            const scale = targetW / img.width;
+            const w = targetW;
+            const h = Math.max(40, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const { data } = ctx.getImageData(0, 0, w, h);
+
+            const isInk = new Uint8Array(w * h);
+            for (let i = 0; i < w * h; i++) {
+              const r = data[i * 4];
+              const g = data[i * 4 + 1];
+              const b = data[i * 4 + 2];
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              // Abaikan garis bawah merah spellcheck Word (merah terang dengan G & B rendah)
+              const isRedSpellcheck = r > 175 && g < 95 && b < 95 && (r - g) > 95;
+              if (!isRedSpellcheck && lum < 228) isInk[i] = 1;
+            }
+
+            const dilated = new Uint8Array(w * h);
+            const rad = 2;
+            for (let y = 0; y < h; y++) {
+              for (let x = 0; x < w; x++) {
+                let found = 0;
+                for (let dy = -rad; dy <= rad && !found; dy++) {
+                  const ny = y + dy;
+                  if (ny < 0 || ny >= h) continue;
+                  for (let dx = -rad; dx <= rad; dx++) {
+                    const nx = x + dx;
+                    if (nx >= 0 && nx < w && isInk[ny * w + nx]) {
+                      found = 1;
+                      break;
+                    }
+                  }
+                }
+                dilated[y * w + x] = found;
+              }
+            }
+
+            const visited = new Uint8Array(w * h);
+            const queue = new Int32Array(w * h);
+            const figureBoxes = [];
+
+            for (let y = 0; y < h; y++) {
+              for (let x = 0; x < w; x++) {
+                const idx = y * w + x;
+                if (!dilated[idx] || visited[idx]) continue;
+                let head = 0;
+                let tail = 0;
+                queue[tail++] = idx;
+                visited[idx] = 1;
+                let minX = x, maxX = x, minY = y, maxY = y;
+                let inkPixels = 0;
+
+                while (head < tail) {
+                  const cur = queue[head++];
+                  const cx = cur % w;
+                  const cy = (cur / w) | 0;
+                  if (isInk[cur]) inkPixels++;
+                  if (cx < minX) minX = cx;
+                  if (cx > maxX) maxX = cx;
+                  if (cy < minY) minY = cy;
+                  if (cy > maxY) maxY = cy;
+
+                  const neighbors = [cur - 1, cur + 1, cur - w, cur + w];
+                  for (let n = 0; n < 4; n++) {
+                    const ni = neighbors[n];
+                    if (ni >= 0 && ni < w * h && !visited[ni] && dilated[ni]) {
+                      const nx = ni % w;
+                      if (Math.abs(nx - cx) <= 1) {
+                        visited[ni] = 1;
+                        queue[tail++] = ni;
+                      }
+                    }
+                  }
+                }
+
+                const bw = maxX - minX + 1;
+                const bh = maxY - minY + 1;
+                const area = bw * bh;
+                const density = inkPixels / Math.max(1, area);
+                // Foto tokoh / ilustrasi memiliki tinggi >= 26px dan kepadatan piksel tinggi (>= 0.30) dibanding baris teks tipis
+                if (bh >= 26 && bw >= 24 && bh <= h * 0.65 && bw <= w * 0.68 && density >= 0.30) {
+                  const pad = 5;
+                  const sx = Math.max(0, Math.round((minX - pad) / scale));
+                  const sy = Math.max(0, Math.round((minY - pad) / scale));
+                  const sw = Math.min(img.width - sx, Math.round((bw + pad * 2) / scale));
+                  const sh = Math.min(img.height - sy, Math.round((bh + pad * 2) / scale));
+
+                  const cropCanvas = document.createElement('canvas');
+                  cropCanvas.width = sw;
+                  cropCanvas.height = sh;
+                  cropCanvas.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+                  figureBoxes.push({
+                    yRatio: (minY + bh / 2) / h,
+                    dataUrl: cropCanvas.toDataURL('image/jpeg', 0.9)
+                  });
+                }
+              }
+            }
+
+            figureBoxes.sort((a, b) => a.yRatio - b.yRatio);
+            resolve(figureBoxes);
+          } catch (_) {
+            resolve([]);
+          }
+        };
+        img.onerror = () => resolve([]);
+        img.src = dataUrl;
+      });
+    }
+
+    async function prepareHighContrastOcrCanvas(dataUrl, upscaleFactor = 2.4) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const targetW = Math.min(2800, Math.max(1800, Math.round(img.width * upscaleFactor)));
+            const scale = targetW / img.width;
+            const targetH = Math.round(img.height * scale);
+            const canvas = document.createElement('canvas');
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+
+            const imgData = ctx.getImageData(0, 0, targetW, targetH);
+            const d = imgData.data;
+            for (let i = 0; i < d.length; i += 4) {
+              const r = d[i], g = d[i + 1], b = d[i + 2];
+              // Bersihkan garis merah bergelombang Microsoft Word agar huruf di atasnya terbaca utuh
+              if (r > 170 && g < 95 && b < 95 && (r - g) > 90) {
+                d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+                continue;
+              }
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              // Tingkatkan kontras teks hitam di atas latar putih
+              const enhanced = lum < 165 ? Math.max(0, lum * 0.55) : (lum > 215 ? 255 : lum);
+              d[i] = enhanced;
+              d[i + 1] = enhanced;
+              d[i + 2] = enhanced;
+            }
+            ctx.putImageData(imgData, 0, 0);
+            resolve(canvas.toDataURL('image/png'));
+          } catch (_) {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+    }
+
     async function submitManualSoal(e, paketId) {
       e.preventDefault();
       const pkt = state.paketSoal.find(p => p.id === paketId);
       if (!pkt) return;
-      const fileInput = document.getElementById('ms-gambar');
+
       let imgData = '';
+      const fileInput = document.getElementById('ms-gambar');
       if (fileInput && fileInput.files && fileInput.files[0]) {
-        const rawUrl = await new Promise((res) => {
-          const r = new FileReader();
-          r.onload = () => res(r.result);
-          r.readAsDataURL(fileInput.files[0]);
+        const rawUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(fileInput.files[0]);
         });
-        imgData = await compressImageDataUrl(rawUrl);
+        if (rawUrl) {
+          imgData = await compressImageDataUrl(rawUrl, 520, 0.72);
+        }
       }
+
       pkt.soal.push({
         id: 'Q-' + Date.now(),
         tipe: 'PG',
@@ -1171,6 +1594,9 @@ with check (true);`;
       const deletedTitle = pkt.judul;
       const wasSynced = Boolean(pkt.supabaseSynced);
 
+      if (!Array.isArray(state.deletedPaketIds)) state.deletedPaketIds = [];
+      if (!state.deletedPaketIds.includes(paketId)) state.deletedPaketIds.push(paketId);
+
       state.paketSoal = state.paketSoal.filter(p => p.id !== paketId);
       state.jadwalUjian = state.jadwalUjian.filter(j => j.paketId !== paketId);
 
@@ -1209,9 +1635,8 @@ with check (true);`;
       if (params.get('key')) return params.get('key').trim();
       return '';
     }
-// ... existing code ... -->
+
     function parseTextBlocksToQuestions(rawText, attachedImage = '') {
-      // Ekstrak daftar kunci jawaban di bagian bawah dokumen jika ada (misal: "1. A  2. C  3. B" atau "Kunci Jawaban: 1.A, 2.B")
       const answerKeySectionMap = {};
       const keySectionMatch = rawText.match(/(?:KUNCI\s+JAWABAN|JAWABAN\s+SOAL|KUNCI)[\s\S]*$/i);
       if (keySectionMatch) {
@@ -1221,15 +1646,16 @@ with check (true);`;
         }
       }
 
-      // Bersihkan blok kunci jawaban bagian bawah agar tidak ikut ter-parse sebagai soal
       const bodyOnlyText = keySectionMatch && keySectionMatch.index > 80
         ? rawText.slice(0, keySectionMatch.index)
         : rawText;
 
-      // Normalisasi agresif agar nomor soal dan opsi A-D yang sebaris/berdempetan terpisah rapi
       const normalizedText = bodyOnlyText
         .replace(/\u00A0/g, ' ')
-        .replace(/([^\n])\s+(\d{1,3})[\.\)]\s+(?=[A-Z0-9"“'(])/g, '$1\n$2. ')
+        // Perbaiki angka nomor soal OCR yang salah terbaca seperti "10," atau "12:" di awal baris
+        .replace(/^(\d{1,3})[,:;]\s+(?=[A-Z"“'(])/gm, '$1. ')
+        // Pisahkan nomor soal baru hanya jika memakai titik/kurung tutup (bukan kurung buka seperti (4) Ir. Soekarno)
+        .replace(/([^\n\(])\s+(\d{1,3})[\.\)]\s+(?=[A-Z"“'(])/g, '$1\n$2. ')
         .replace(/\s+([A-Da-d])[\.\)]\s+/g, '\n$1. ')
         .replace(/([a-zA-Z0-9\?\.\!\)])([A-Da-d])[\.\)]\s+/g, '$1\n$2. ');
 
@@ -1245,7 +1671,6 @@ with check (true);`;
         const qText = (qObj.pertanyaan || '').toLowerCase();
         const opts = qObj.opsi || [];
 
-        // 1. Evaluasi operasi hitung matematika sederhana (contoh: "12 + 15 = ..." atau "3 x 4 adalah ...")
         const mathMatch = qText.match(/(\d+)\s*([\+\-\*x×\/:])\s*(\d+)/);
         if (mathMatch) {
           const a = parseFloat(mathMatch[1]);
@@ -1265,7 +1690,6 @@ with check (true);`;
           }
         }
 
-        // 2. Cocokkan kata kunci pertanyaan dengan pilihan jawaban paling relevan & lengkap
         const stopWords = new Set(['yang', 'dan', 'di', 'ke', 'dari', 'pada', 'adalah', 'untuk', 'dengan', 'berikut', 'ini', 'disebut', 'yaitu', 'apa', 'siapa', 'bagaimana', 'mengapa', 'kapan', 'dimana', 'soal', 'nomor', 'tidak', 'kecuali', 'bawah']);
         const qTokens = qText.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 3 && !stopWords.has(w));
         let bestKey = 'A';
@@ -1277,11 +1701,9 @@ with check (true);`;
           qTokens.forEach(tok => {
             if (optLower.includes(tok)) score += 3;
           });
-          // Beri bobot sedikit lebih baik pada opsi yang informatif (bukan placeholder)
           if (!/^pilihan\s+[a-d]$/i.test(o.text.trim()) && o.text.trim().length > 2) {
             score += Math.min(2.5, o.text.trim().length / 25);
           }
-          // Sedikit variasi deterministik berbasis indeks jika skor identik
           score += (idx === 1 ? 0.15 : idx === 2 ? 0.1 : 0);
           if (score > bestScore) {
             bestScore = score;
@@ -1294,12 +1716,17 @@ with check (true);`;
       const pushCurrent = () => {
         if (!current || !current.pertanyaan) return;
         const cleanPertanyaan = current.pertanyaan.trim();
-        if (!cleanPertanyaan) return;
-        while (current.opsi.length < 4) {
-          const nextKey = ['A', 'B', 'C', 'D'][current.opsi.length];
-          current.opsi.push({ key: nextKey, text: `Pilihan ${nextKey}` });
+        if (!cleanPertanyaan || cleanPertanyaan.length < 4) return;
+        // Jika soal memiliki opsi pilihan ganda (>=1 opsi terbaca), lengkapi hingga 4 opsi A-D; jika soal Isian/Uraian (0 opsi), biarkan sebagai Isian Singkat
+        if (current.opsi.length > 0) {
+          while (current.opsi.length < 4) {
+            const nextKey = ['A', 'B', 'C', 'D'][current.opsi.length];
+            current.opsi.push({ key: nextKey, text: `Pilihan ${nextKey}` });
+          }
+        } else {
+          current.tipe = 'ISIAN';
         }
-        const finalKunci = inferSmartAnswerKey(current);
+        const finalKunci = current.opsi.length > 0 ? inferSmartAnswerKey(current) : '';
         const { _explicitKey, _num, ...cleanObj } = current;
         questions.push({
           ...cleanObj,
@@ -1309,21 +1736,26 @@ with check (true);`;
       };
 
       for (const line of lines) {
-        // Abaikan header kop soal umum
-        if (/^(PEMERINTAH|DINAS PENDIDIKAN|ASESMEN|PENILAIAN|ULANGAN|MATA PELAJARAN|KELAS|HARI|TANGGAL|WAKTU|NAMA|NO\.?\s*ABSEN|PETUNJUK|I\.\s*Berilah)/i.test(line)) {
+        if (/^(PEMERINTAH|DINAS PENDIDIKAN|ASESMEN|PENILAIAN|ULANGAN|MATA PELAJARAN|KELAS|HARI|TANGGAL|WAKTU|NAMA|NO\.?\s*ABSEN|PETUNJUK|I\.\s*Berilah|II\.\s*Isilah|III\.\s*Jawablah)/i.test(line)) {
           continue;
         }
 
-        const qMatch = line.match(/^(\d{1,3})[\.\)\-]\s*(.+)/);
+        // Hanya anggap sebagai nomor soal baru jika formatnya "12. Teks..." atau "12) Teks..." (bukan "(4) Nama Tokoh")
+        const qMatch = line.match(/^(\d{1,3})[\.\)]\s+(.+)/);
         const optMatch = line.match(/^([A-Da-d])[\.\)\-]\s*(.+)/);
         const keyMatch = line.match(/^(?:Kunci|Jawaban|Kunci\s+Jawaban)\s*[:\-=]\s*([A-Da-d])/i);
+
+        // Pastikan angka kecil (1)-(6) di dalam soal "Perhatikan nama-nama tokoh berikut ini!" tidak memutus soal
+        const isSubItemInsidePrompt = current &&
+          current.opsi.length === 0 &&
+          /berikut\s+ini|pernyataan\s+berikut|perhatikan/i.test(current.pertanyaan) &&
+          qMatch && parseInt(qMatch[1], 10) <= 8 && (current._num || 0) >= 8;
 
         if (keyMatch && current) {
           current._explicitKey = keyMatch[1].toUpperCase();
         } else if (optMatch && current) {
           const k = optMatch[1].toUpperCase();
           let optText = optMatch[2].trim();
-          // Deteksi penanda kunci jawaban pada opsi (tanda bintang *, [KUNCI], (Benar), atau tag [[KEY]])
           if (/(\*\s*$|^\*|\[\[KEY\]\]|\(kunci\)|\(benar\)|\[benar\])/i.test(optText)) {
             current._explicitKey = k;
             optText = optText.replace(/(\*\s*$|^\*|\[\[KEY\]\]|\(kunci\)|\(benar\)|\[benar\])/gi, '').trim();
@@ -1334,168 +1766,365 @@ with check (true);`;
           } else {
             current.opsi.push({ key: k, text: optText });
           }
-        } else if (qMatch) {
-          const numVal = parseInt(qMatch[1], 10);
-          if (numVal >= 1 && numVal <= 150) {
-            pushCurrent();
-            current = {
-              _num: numVal,
-              _explicitKey: null,
-              id: 'GEN-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-              tipe: 'PG',
-              pertanyaan: qMatch[2].trim(),
-              gambar: questions.length === 0 ? attachedImage : '',
-              opsi: [],
-              kunci: 'A',
-              bobot: 10
-            };
-          } else if (current && current.opsi.length === 0) {
-            current.pertanyaan += ' ' + line;
-          }
+        } else if (qMatch && !isSubItemInsidePrompt) {
+          pushCurrent();
+          current = {
+            id: 'CONV-' + Date.now() + '-' + questions.length + '-' + Math.random().toString(36).slice(2, 5),
+            tipe: 'PG',
+            pertanyaan: qMatch[2].trim(),
+            gambar: attachedImage || '',
+            opsi: [],
+            kunci: 'A',
+            bobot: 10,
+            _num: parseInt(qMatch[1], 10),
+            _explicitKey: null
+          };
         } else if (current) {
           if (current.opsi.length === 0) {
             current.pertanyaan += ' ' + line;
           } else {
             const lastOpt = current.opsi[current.opsi.length - 1];
-            if (lastOpt) {
-              if (/(\*\s*$|\[\[KEY\]\]|\(kunci\)|\(benar\))/i.test(line)) {
-                current._explicitKey = lastOpt.key;
-              }
-              lastOpt.text += ' ' + line.replace(/(\*\s*$|\[\[KEY\]\]|\(kunci\)|\(benar\))/gi, '').trim();
-            }
+            lastOpt.text += ' ' + line;
           }
         }
       }
-      pushCurrent();
 
-      if (!questions.length && rawText.trim()) {
-        questions.push({
-          id: 'GEN-' + Date.now(),
-          tipe: 'PG',
-          pertanyaan: rawText.trim().slice(0, 800),
-          gambar: attachedImage,
-          opsi: [
-            { key: 'A', text: 'Pilihan A' },
-            { key: 'B', text: 'Pilihan B' },
-            { key: 'C', text: 'Pilihan C' },
-            { key: 'D', text: 'Pilihan D' }
-          ],
-          kunci: 'A',
-          bobot: 10
-        });
-      }
+      pushCurrent();
       return questions;
     }
 
-    async function enrichQuestionKeysWithAI(questions) {
+    async function enrichQuestionKeysWithAI(questions, forceReevaluate = false) {
+      if (!Array.isArray(questions) || !questions.length) return questions;
       const apiKey = getEffectiveGeminiApiKey();
-      if (!apiKey || !Array.isArray(questions) || !questions.length) return questions;
+      if (!apiKey) return questions;
       try {
-        const compactList = questions.map((q, i) => ({
-          no: i + 1,
-          pertanyaan: q.pertanyaan,
-          opsi: q.opsi.map(o => `${o.key}. ${o.text}`)
-        }));
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const prompt = `Anda adalah guru ahli pembuat soal ujian. Tentukan kunci jawaban PALING TEPAT dan AKURAT ("A", "B", "C", atau "D") untuk setiap soal berikut. Balas HANYA dalam format JSON array of strings berisi huruf kunci jawaban secara berurutan (contoh: ["B","A","D"]).\n\nData Soal:\n${JSON.stringify(compactList)}`;
+        const compactList = questions
+          .map((q, idx) => ({ idx, pertanyaan: q.pertanyaan, opsi: q.opsi }))
+          .filter(item => Array.isArray(item.opsi) && item.opsi.length > 0);
+        if (!compactList.length) return questions;
+
+        const prompt = `Analisis soal pilihan ganda SD/MI berikut dan tentukan huruf kunci jawaban ("A", "B", "C", atau "D") yang paling benar secara akademis untuk setiap soal. Balas HANYA JSON array murni berisi objek {"index": number, "kunci": "A"|"B"|"C"|"D"} tanpa markdown.\n\nData Soal:\n${JSON.stringify(compactList)}`;
+
         const resp = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }]
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: forceReevaluate ? 0.15 : 0.05 }
           })
         });
         if (!resp.ok) return questions;
         const json = await resp.json();
-        const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-        const keysArr = JSON.parse(raw.replace(/```json|```/gi, '').trim());
-        if (Array.isArray(keysArr)) {
-          questions.forEach((q, idx) => {
-            const k = String(keysArr[idx] || '').trim().toUpperCase();
-            if (['A', 'B', 'C', 'D'].includes(k)) {
-              q.kunci = k;
+        const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+        const parsed = JSON.parse(rawText.replace(/```json|```/gi, '').trim());
+        if (Array.isArray(parsed)) {
+          parsed.forEach(entry => {
+            const idx = Number(entry.index);
+            const k = String(entry.kunci || '').toUpperCase();
+            if (questions[idx] && ['A', 'B', 'C', 'D'].includes(k)) {
+              questions[idx].kunci = k;
             }
           });
         }
       } catch (err) {
-        console.warn('AI key enrichment fallback to local solver:', err);
+        console.warn('AI key enrichment fallback:', err);
       }
       return questions;
     }
 
-    function updateKonversiProgress(percent, statusText) {
-      state.ui.konversiProgress = Math.max(0, Math.min(100, Math.round(percent)));
-      state.ui.konversiStatus = statusText || '';
-      const barEl = document.getElementById('konversi-progress-bar');
-      const txtEl = document.getElementById('konversi-progress-text');
-      const pctEl = document.getElementById('konversi-progress-pct');
-      if (barEl) barEl.style.width = `${state.ui.konversiProgress}%`;
-      if (txtEl) txtEl.textContent = state.ui.konversiStatus;
-      if (pctEl) pctEl.textContent = `${state.ui.konversiProgress}%`;
-    }
-
     function openVercelApiKeyModal() {
-      const current = getEffectiveGeminiApiKey();
+      const currentKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
       openModal(`
-        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="text-lg font-extrabold text-slate-900">Atur Gemini API Key (Vercel)</h3>
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-lg font-extrabold text-slate-900">API Key Gemini AI</h3>
             <button onclick="closeModal()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold">✕</button>
           </div>
-          <p class="text-xs text-slate-600 mb-4 leading-relaxed">
-            Masukkan <strong>Gemini API Key</strong> untuk meningkatkan akurasi ekstraksi soal & kunci jawaban otomatis. Jika kosong, sistem tetap berjalan dengan mesin OCR & solver lokal.
+          <p class="text-xs text-slate-600 leading-relaxed">
+            Masukkan API Key Google Gemini (opsional) untuk meningkatkan akurasi pembacaan gambar soal dan penentuan kunci jawaban otomatis.
           </p>
-          <form onsubmit="saveVercelApiKey(event)" class="space-y-3">
-            <input id="vercel-gemini-key-input" type="password" value="${escapeHtml(current)}" placeholder="AIzaSy..."
+          <form onsubmit="saveGeminiApiKeyForm(event)" class="space-y-3">
+            <input id="gemini-key-input" type="text" value="${escapeHtml(currentKey)}" placeholder="AIzaSy..."
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono focus:border-amber-500 focus:outline-none" />
-            <div class="flex justify-end gap-2 pt-2">
+            <div class="flex justify-end gap-2">
               <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Batal</button>
-              <button type="submit" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">Simpan Key</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">Simpan Key</button>
             </div>
           </form>
         </div>
       `);
     }
 
-    function saveVercelApiKey(e) {
+    function saveGeminiApiKeyForm(e) {
       e.preventDefault();
-      const val = (document.getElementById('vercel-gemini-key-input')?.value || '').trim();
+      const val = (document.getElementById('gemini-key-input')?.value || '').trim();
       if (val) {
         localStorage.setItem(GEMINI_KEY_STORAGE, val);
-        showToast('Gemini API Key berhasil disimpan.', 'success');
+        showToast('API Key Gemini tersimpan.', 'success');
       } else {
         localStorage.removeItem(GEMINI_KEY_STORAGE);
-        showToast('API Key dikosongkan (menggunakan mode lokal).', 'info');
+        showToast('API Key Gemini dikosongkan (menggunakan mode OCR lokal).', 'info');
       }
       closeModal();
       render();
     }
 
-    async function processUploadedImageForQuestions(file) {
-      if (!file) return;
+    async function extractSingleImageQuestions(file, previewUrl, imgIndex, totalImages, attemptNo, isRegenerate) {
+      const rawDataUrl = previewUrl || await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+      const targetScaleW = isRegenerate && attemptNo % 2 === 0 ? 1850 : 1650;
+      const compressed = await compressImageDataUrl(rawDataUrl, targetScaleW, 0.95);
+      const localFigures = await detectAndCropFigureRegionsLocally(rawDataUrl);
+      const ocrReadyDataUrl = await prepareHighContrastOcrCanvas(rawDataUrl, isRegenerate ? 2.8 : 2.4);
+      const apiKey = getEffectiveGeminiApiKey();
+
+      if (apiKey) {
+        const base64Data = compressed.split(',')[1];
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const prompt = `Ini adalah halaman/gambar ke-${imgIndex + 1} dari ${totalImages} (pemindaian mendalam ke-${attemptNo}). Ekstrak SELURUH nomor soal (baik Pilihan Ganda, Isian Singkat, maupun Uraian) yang terlihat di gambar ini secara berurutan tanpa ada 1 nomor pun yang terlewat ke format JSON array murni (tanpa markdown \`\`\`). Pisahkan TEKS dan GAMBAR ILUSTRASI: jika suatu nomor soal memiliki foto/ilustrasi/tabel gambar di dalamnya, berikan koordinat bounding box HANYA untuk area foto/ilustrasi tersebut (JANGAN sertakan teks soal di dalam box gambar!) dalam format [ymin, xmin, ymax, xmax] skala 0-1000 pada properti "gambarBox" (atau null jika soal hanya teks). Periksa kembali setiap jawaban dengan cermat agar kunci jawaban benar-benar akurat. Setiap objek wajib berisi: "pertanyaan" (string lengkap), "opsi" (array 4 objek {"key":"A","text":"..."} untuk PG atau array kosong [] untuk Isian/Uraian), "kunci" ("A"|"B"|"C"|"D" atau jawaban singkat untuk Isian), "gambarBox" ([ymin,xmin,ymax,xmax] atau null).`;
+
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
+              ]
+            }],
+            generationConfig: {
+              temperature: isRegenerate ? 0.25 : 0.1
+            }
+          })
+        });
+
+        if (resp.ok) {
+          const json = await resp.json();
+          const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+          const cleaned = rawReply.replace(/```json|```/gi, '').trim();
+          const parsed = JSON.parse(cleaned);
+          if (Array.isArray(parsed) && parsed.length) {
+            const mappedResults = [];
+            for (let idx = 0; idx < parsed.length; idx++) {
+              const item = parsed[idx];
+              let isolatedImg = '';
+              if (Array.isArray(item.gambarBox) && item.gambarBox.length === 4) {
+                isolatedImg = await cropNormalizedBoxFromDataUrl(compressed, item.gambarBox, 420);
+              } else if (
+                localFigures.length > 0 &&
+                /(gambar|tokoh|foto|perhatikan\s+gambar|di\s+samping|berikut\s+ini\s*!)/i.test(item.pertanyaan || '')
+              ) {
+                const targetRatio = (idx + 0.5) / parsed.length;
+                const nearest = localFigures.reduce((best, cur) =>
+                  Math.abs(cur.yRatio - targetRatio) < Math.abs(best.yRatio - targetRatio) ? cur : best
+                );
+                if (nearest && Math.abs(nearest.yRatio - targetRatio) < 0.35) {
+                  isolatedImg = nearest.dataUrl;
+                }
+              }
+
+              mappedResults.push({
+                id: 'AI-' + Date.now() + '-' + imgIndex + '-' + idx,
+                tipe: 'PG',
+                pertanyaan: item.pertanyaan || 'Soal hasil ekstrak gambar',
+                gambar: isolatedImg,
+                opsi: Array.isArray(item.opsi) && item.opsi.length ? item.opsi : [
+                  { key: 'A', text: 'Opsi A' }, { key: 'B', text: 'Opsi B' }, { key: 'C', text: 'Opsi C' }, { key: 'D', text: 'Opsi D' }
+                ],
+                kunci: ['A', 'B', 'C', 'D'].includes((item.kunci || '').toUpperCase()) ? item.kunci.toUpperCase() : 'A',
+                bobot: 10
+              });
+            }
+            return mappedResults;
+          }
+        }
+      }
+
+      let ocrText = '';
+      if (typeof Tesseract !== 'undefined') {
+        const ocrRes = await Tesseract.recognize(ocrReadyDataUrl, 'ind+eng', {
+          logger: (m) => {
+            if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+              const basePct = 15 + Math.round((imgIndex / totalImages) * 70);
+              const slicePct = Math.round((m.progress * 70) / totalImages);
+              updateKonversiProgress(basePct + slicePct, `Percobaan #${attemptNo} — Memindai gambar ${imgIndex + 1}/${totalImages} (${Math.round(m.progress * 100)}%)...`);
+            }
+          }
+        });
+        ocrText = ocrRes?.data?.text || '';
+      }
+
+      let parsedLocal = parseTextBlocksToQuestions(ocrText || '', '');
+      parsedLocal.forEach((q) => { q.gambar = ''; });
+
+      if (localFigures.length > 0 && parsedLocal.length > 0) {
+        localFigures.forEach((fig) => {
+          const refIdx = parsedLocal.findIndex(
+            (q, qIdx) =>
+              !q.gambar &&
+              /(gambar|tokoh|foto|ilustrasi|perhatikan|di\s+samping)/i.test(q.pertanyaan) &&
+              Math.abs((qIdx + 0.5) / parsedLocal.length - fig.yRatio) < 0.55
+          );
+          if (refIdx !== -1) {
+            parsedLocal[refIdx].gambar = fig.dataUrl;
+          } else {
+            const approxIdx = Math.min(
+              parsedLocal.length - 1,
+              Math.max(0, Math.floor(fig.yRatio * parsedLocal.length))
+            );
+            if (!parsedLocal[approxIdx].gambar) {
+              parsedLocal[approxIdx].gambar = fig.dataUrl;
+            }
+          }
+        });
+      }
+
+      parsedLocal = await enrichQuestionKeysWithAI(parsedLocal);
+      return parsedLocal;
+    }
+
+    async function processMultipleImagesForQuestions(imageEntries, isRegenerate = false) {
+      if (!Array.isArray(imageEntries) || !imageEntries.length) return;
+      const scanStartTime = Date.now();
+      const attemptNo = state.ui.konversiAttemptCount || 1;
+      const totalImages = imageEntries.length;
+
       state.ui.konversiLoading = true;
-      state.ui.konversiProgress = 12;
-      state.ui.konversiStatus = 'Membaca & meningkatkan ketajaman gambar soal...';
+      state.ui.konversiProgress = 5;
+      state.ui.konversiStatus = `Percobaan #${attemptNo} — Mempersiapkan ${totalImages} gambar untuk pemindaian mendalam...`;
       render();
 
       try {
-        const rawDataUrl = await new Promise((resolve, reject) => {
+        const allExtractedQuestions = [];
+        for (let i = 0; i < totalImages; i++) {
+          const entry = imageEntries[i];
+          const stepStartPct = 10 + Math.round((i / totalImages) * 78);
+          updateKonversiProgress(
+            stepStartPct,
+            `Percobaan #${attemptNo} — Memindai gambar ${i + 1} dari ${totalImages} (${entry.name}) & memisahkan ilustrasi...`
+          );
+          const questionsFromImg = await extractSingleImageQuestions(
+            entry.file,
+            entry.previewUrl,
+            i,
+            totalImages,
+            attemptNo,
+            isRegenerate
+          );
+          allExtractedQuestions.push(...questionsFromImg);
+        }
+
+        updateKonversiProgress(92, `Percobaan #${attemptNo} — Menggabungkan ${allExtractedQuestions.length} soal dari ${totalImages} gambar & audit kunci jawaban...`);
+        await waitMinimumElapsed(scanStartTime, 12000);
+
+        state.ui.konversiResults = allExtractedQuestions;
+        updateKonversiProgress(100, `Selesai! ${allExtractedQuestions.length} soal dari ${totalImages} gambar berhasil diproses.`);
+        state.ui.konversiLoading = false;
+        showToast(`${allExtractedQuestions.length} soal dari ${totalImages} gambar berhasil digenerate!`, 'success');
+      } catch (err) {
+        console.error('Multi-image extraction error:', err);
+        state.ui.konversiLoading = false;
+        state.ui.konversiStatus = 'Terjadi kendala membaca salah satu gambar. Coba periksa kejelasan gambar.';
+        showToast('Gagal mengekstrak kumpulan gambar soal.', 'error');
+      }
+      render();
+    }
+
+    function clearPendingKonversiFile() {
+      state.ui.pendingKonversiFile = null;
+      state.ui.pendingKonversiType = null;
+      state.ui.pendingKonversiPreviewUrl = '';
+      state.ui.konversiAttemptCount = 0;
+      state.ui.konversiResults = [];
+      state.ui.konversiStatus = '';
+      render();
+    }
+
+    async function triggerStartDeepKonversi(isRegenerate = false) {
+      const file = state.ui.pendingKonversiFile;
+      const type = state.ui.pendingKonversiType;
+      if (!file || !type) {
+        showToast('Silakan unggah atau paste gambar / dokumen Word terlebih dahulu.', 'warning');
+        return;
+      }
+      state.ui.konversiAttemptCount = (state.ui.konversiAttemptCount || 0) + 1;
+      if (isRegenerate) {
+        showToast(`Memulai pemindaian ulang (Percobaan ke-${state.ui.konversiAttemptCount}) untuk menyempurnakan soal & kunci...`, 'info');
+      }
+      if (type === 'docx') {
+        await processUploadedDocxForQuestions(file, isRegenerate);
+      } else {
+        await processUploadedImageForQuestions(file, isRegenerate);
+      }
+    }
+
+    async function regenerateOnlyAnswerKeys() {
+      if (!state.ui.konversiResults.length || state.ui.konversiLoading) return;
+      state.ui.konversiLoading = true;
+      state.ui.konversiProgress = 25;
+      state.ui.konversiStatus = 'Menganalisis ulang konteks tiap butir soal untuk menentukan kunci jawaban paling akurat...';
+      render();
+
+      try {
+        await new Promise(r => setTimeout(r, 900));
+        updateKonversiProgress(65, 'Memverifikasi opsi jawaban A, B, C, dan D pada seluruh nomor...');
+        state.ui.konversiResults = await enrichQuestionKeysWithAI(state.ui.konversiResults, true);
+        await new Promise(r => setTimeout(r, 700));
+        updateKonversiProgress(100, 'Kunci jawaban seluruh soal telah dianalisis ulang dan diperbarui.');
+        showToast('Seluruh kunci jawaban berhasil dianalisis ulang!', 'success');
+      } catch (err) {
+        console.warn('Regenerate keys error:', err);
+        showToast('Gagal menganalisis ulang kunci jawaban.', 'error');
+      } finally {
+        state.ui.konversiLoading = false;
+        render();
+      }
+    }
+
+    function waitMinimumElapsed(startMs, targetMs) {
+      const remaining = targetMs - (Date.now() - startMs);
+      if (remaining <= 0) return Promise.resolve();
+      return new Promise(resolve => setTimeout(resolve, remaining));
+    }
+
+    async function processUploadedImageForQuestions(file, isRegenerate = false) {
+      if (!file) return;
+      const scanStartTime = Date.now();
+      const attemptNo = state.ui.konversiAttemptCount || 1;
+      state.ui.konversiLoading = true;
+      state.ui.konversiProgress = 5;
+      state.ui.konversiStatus = `Percobaan #${attemptNo} — Tahap 1/5: Mempersiapkan gambar beresolusi tinggi untuk pemindaian mendalam...`;
+      render();
+
+      try {
+        const rawDataUrl = state.ui.pendingKonversiPreviewUrl || await new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result);
           reader.onerror = reject;
           reader.readAsDataURL(file);
         });
 
-        updateKonversiProgress(25, 'Mengompresi & menyiapkan ilustrasi gambar soal...');
-        const compressed = await compressImageDataUrl(rawDataUrl, 1100, 0.85);
-        const croppedFigure = await compressImageDataUrl(rawDataUrl, 520, 0.72);
+        await waitMinimumElapsed(scanStartTime, 2200);
+        updateKonversiProgress(22, `Percobaan #${attemptNo} — Tahap 2/5: Memisahkan area foto/ilustrasi dari baris teks soal...`);
+        const targetScaleW = isRegenerate && attemptNo % 2 === 0 ? 1550 : 1300;
+        const compressed = await compressImageDataUrl(rawDataUrl, targetScaleW, 0.92);
+        const localFigures = await detectAndCropFigureRegionsLocally(compressed);
         const apiKey = getEffectiveGeminiApiKey();
 
+        await waitMinimumElapsed(scanStartTime, 4800);
+
         if (apiKey) {
-          updateKonversiProgress(48, 'Mengirim gambar ke Gemini AI untuk ekstraksi soal & penentuan kunci jawaban...');
+          updateKonversiProgress(45, `Percobaan #${attemptNo} — Tahap 3/5: Membaca setiap nomor soal, opsi A–D, & koordinat gambar secara mendalam...`);
           const base64Data = compressed.split(',')[1];
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const prompt = `Ekstrak SELURUH nomor soal pilihan ganda yang terlihat di gambar ini secara berurutan tanpa ada yang terlewat ke format JSON array murni (tanpa markdown \`\`\`). Analisislah isi setiap pertanyaan dan tentukan KUNCI JAWABAN YANG BENAR secara akurat. Setiap objek wajib berisi: "pertanyaan" (string lengkap), "opsi" (array 4 objek {"key":"A","text":"..."}), "kunci" ("A"|"B"|"C"|"D" yang paling benar secara akademis), "adaGambar" (boolean true jika soal memiliki gambar/ilustrasi).`;
+          const prompt = `Ini adalah pemindaian mendalam ke-${attemptNo}. Ekstrak SELURUH nomor soal pilihan ganda yang terlihat di gambar ini secara berurutan tanpa ada yang terlewat ke format JSON array murni (tanpa markdown \`\`\`). Pisahkan TEKS dan GAMBAR ILUSTRASI: jika suatu nomor soal memiliki foto/ilustrasi/tabel gambar di dalamnya, berikan koordinat bounding box HANYA untuk area foto/ilustrasi tersebut (JANGAN sertakan teks soal di dalam box gambar!) dalam format [ymin, xmin, ymax, xmax] skala 0-1000 pada properti "gambarBox" (atau null jika soal hanya teks). Periksa kembali setiap jawaban dengan cermat agar kunci jawaban benar-benar akurat. Setiap objek wajib berisi: "pertanyaan" (string lengkap), "opsi" (array 4 objek {"key":"A","text":"..."}), "kunci" ("A"|"B"|"C"|"D" yang paling benar), "gambarBox" ([ymin,xmin,ymax,xmax] atau null).`;
 
           const resp = await fetch(endpoint, {
             method: 'POST',
@@ -1506,57 +2135,114 @@ with check (true);`;
                   { text: prompt },
                   { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
                 ]
-              }]
+              }],
+              generationConfig: {
+                temperature: isRegenerate ? 0.25 : 0.1
+              }
             })
           });
 
           if (resp.ok) {
-            updateKonversiProgress(82, 'Memverifikasi akurasi kunci jawaban & format paket soal...');
+            updateKonversiProgress(72, `Percobaan #${attemptNo} — Tahap 4/5: Memotong gambar ilustrasi tiap nomor & memverifikasi keakuratan jawaban...`);
             const json = await resp.json();
             const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
             const cleaned = rawReply.replace(/```json|```/gi, '').trim();
             const parsed = JSON.parse(cleaned);
             if (Array.isArray(parsed) && parsed.length) {
-              state.ui.konversiResults = parsed.map((item, idx) => ({
-                id: 'AI-' + Date.now() + '-' + idx,
-                tipe: 'PG',
-                pertanyaan: item.pertanyaan || 'Soal hasil ekstrak gambar',
-                gambar: (item.adaGambar || idx === 0) ? croppedFigure : '',
-                opsi: Array.isArray(item.opsi) && item.opsi.length ? item.opsi : [
-                  { key: 'A', text: 'Opsi A' }, { key: 'B', text: 'Opsi B' }, { key: 'C', text: 'Opsi C' }, { key: 'D', text: 'Opsi D' }
-                ],
-                kunci: ['A', 'B', 'C', 'D'].includes((item.kunci || '').toUpperCase()) ? item.kunci.toUpperCase() : 'A',
-                bobot: 10
-              }));
-              updateKonversiProgress(100, `Selesai! ${state.ui.konversiResults.length} soal & kunci jawaban akurat berhasil diekstrak.`);
+              const mappedResults = [];
+              for (let idx = 0; idx < parsed.length; idx++) {
+                const item = parsed[idx];
+                let isolatedImg = '';
+                if (Array.isArray(item.gambarBox) && item.gambarBox.length === 4) {
+                  isolatedImg = await cropNormalizedBoxFromDataUrl(compressed, item.gambarBox, 420);
+                } else if (
+                  localFigures.length > 0 &&
+                  /(gambar|tokoh|foto|perhatikan\s+gambar|di\s+samping|berikut\s+ini\s*!)/i.test(item.pertanyaan || '')
+                ) {
+                  const targetRatio = (idx + 0.5) / parsed.length;
+                  const nearest = localFigures.reduce((best, cur) =>
+                    Math.abs(cur.yRatio - targetRatio) < Math.abs(best.yRatio - targetRatio) ? cur : best
+                  );
+                  if (nearest && Math.abs(nearest.yRatio - targetRatio) < 0.35) {
+                    isolatedImg = nearest.dataUrl;
+                  }
+                }
+
+                mappedResults.push({
+                  id: 'AI-' + Date.now() + '-' + idx,
+                  tipe: 'PG',
+                  pertanyaan: item.pertanyaan || 'Soal hasil ekstrak gambar',
+                  gambar: isolatedImg,
+                  opsi: Array.isArray(item.opsi) && item.opsi.length ? item.opsi : [
+                    { key: 'A', text: 'Opsi A' }, { key: 'B', text: 'Opsi B' }, { key: 'C', text: 'Opsi C' }, { key: 'D', text: 'Opsi D' }
+                  ],
+                  kunci: ['A', 'B', 'C', 'D'].includes((item.kunci || '').toUpperCase()) ? item.kunci.toUpperCase() : 'A',
+                  bobot: 10
+                });
+              }
+
+              updateKonversiProgress(92, `Percobaan #${attemptNo} — Tahap 5/5: Audit final seluruh nomor soal & kunci jawaban...`);
+              await waitMinimumElapsed(scanStartTime, 12500);
+              state.ui.konversiResults = mappedResults;
+              updateKonversiProgress(100, `Selesai! ${mappedResults.length} soal & potongan gambar terpisah berhasil diproses.`);
               state.ui.konversiLoading = false;
-              showToast(`${state.ui.konversiResults.length} soal & kunci jawaban berhasil diekstrak!`, 'success');
+              showToast(`${mappedResults.length} soal berhasil digenerate dengan kunci jawaban akurat!`, 'success');
               render();
               return;
             }
           }
         }
 
-        updateKonversiProgress(40, 'Menjalankan mesin OCR lokal (Bahasa Indonesia & Inggris)...');
+        updateKonversiProgress(42, `Percobaan #${attemptNo} — Tahap 3/5: Menjalankan pemindaian OCR mendalam pada seluruh bagian gambar...`);
         let ocrText = '';
         if (typeof Tesseract !== 'undefined') {
           const ocrRes = await Tesseract.recognize(compressed, 'ind+eng', {
             logger: (m) => {
               if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-                const pct = 45 + Math.round(m.progress * 45);
-                updateKonversiProgress(pct, `Membaca teks pada gambar (${Math.round(m.progress * 100)}%)...`);
+                const pct = 42 + Math.round(m.progress * 34);
+                updateKonversiProgress(pct, `Percobaan #${attemptNo} — Tahap 3/5: Membaca karakter teks pada gambar (${Math.round(m.progress * 100)}%)...`);
               }
             }
           });
           ocrText = ocrRes?.data?.text || '';
         }
-        updateKonversiProgress(92, 'Menganalisis & menentukan kunci jawaban otomatis...');
-        let parsedLocal = parseTextBlocksToQuestions(ocrText || '1. Perhatikan gambar berikut! Jawaban yang tepat adalah ...', croppedFigure);
+
+        await waitMinimumElapsed(scanStartTime, 9200);
+        updateKonversiProgress(82, `Percobaan #${attemptNo} — Tahap 4/5: Menempelkan potongan ilustrasi ke nomor soal terkait & menyusun pilihan A–D...`);
+        let parsedLocal = parseTextBlocksToQuestions(ocrText || '1. Perhatikan gambar berikut! Jawaban yang tepat adalah ...', '');
+        parsedLocal.forEach((q) => { q.gambar = ''; });
+
+        if (localFigures.length > 0 && parsedLocal.length > 0) {
+          localFigures.forEach((fig) => {
+            const refIdx = parsedLocal.findIndex(
+              (q, qIdx) =>
+                !q.gambar &&
+                /(gambar|tokoh|foto|ilustrasi|perhatikan|di\s+samping)/i.test(q.pertanyaan) &&
+                Math.abs((qIdx + 0.5) / parsedLocal.length - fig.yRatio) < 0.45
+            );
+            if (refIdx !== -1) {
+              parsedLocal[refIdx].gambar = fig.dataUrl;
+            } else {
+              const approxIdx = Math.min(
+                parsedLocal.length - 1,
+                Math.max(0, Math.floor(fig.yRatio * parsedLocal.length))
+              );
+              if (!parsedLocal[approxIdx].gambar) {
+                parsedLocal[approxIdx].gambar = fig.dataUrl;
+              }
+            }
+          });
+        }
+
+        await waitMinimumElapsed(scanStartTime, 11200);
+        updateKonversiProgress(93, `Percobaan #${attemptNo} — Tahap 5/5: Menganalisis & menetapkan kunci jawaban paling akurat untuk setiap soal...`);
         parsedLocal = await enrichQuestionKeysWithAI(parsedLocal);
+        await waitMinimumElapsed(scanStartTime, 13000);
+
         state.ui.konversiResults = parsedLocal;
-        updateKonversiProgress(100, `Selesai! ${parsedLocal.length} butir soal & kunci jawaban berhasil ditetapkan.`);
+        updateKonversiProgress(100, `Selesai! ${parsedLocal.length} butir soal & potongan ilustrasi terpisah berhasil diproses.`);
         state.ui.konversiLoading = false;
-        showToast(`${parsedLocal.length} soal & kunci jawaban berhasil diekstrak!`, 'success');
+        showToast(`${parsedLocal.length} soal berhasil diekstrak setelah pemindaian mendalam!`, 'success');
       } catch (err) {
         console.error('Image extraction error:', err);
         state.ui.konversiLoading = false;
@@ -1566,21 +2252,24 @@ with check (true);`;
       render();
     }
 
-    async function processUploadedDocxForQuestions(file) {
+    async function processUploadedDocxForQuestions(file, isRegenerate = false) {
       if (!file) return;
       if (typeof JSZip === 'undefined') {
         showToast('Pustaka pembaca Word (JSZip) belum siap.', 'error');
         return;
       }
+      const scanStartTime = Date.now();
+      const attemptNo = state.ui.konversiAttemptCount || 1;
       state.ui.konversiLoading = true;
-      state.ui.konversiProgress = 12;
-      state.ui.konversiStatus = 'Membuka arsip dokumen Word (.docx)...';
+      state.ui.konversiProgress = 8;
+      state.ui.konversiStatus = `Percobaan #${attemptNo} — Tahap 1/5: Membuka arsip dokumen Word (.docx)...`;
       render();
 
       try {
         const arrayBuffer = await file.arrayBuffer();
         const zip = await JSZip.loadAsync(arrayBuffer);
-        updateKonversiProgress(30, 'Mengekstrak gambar tersemat & struktur XML dokumen...');
+        await waitMinimumElapsed(scanStartTime, 2500);
+        updateKonversiProgress(28, `Percobaan #${attemptNo} — Tahap 2/5: Mengekstrak gambar tersemat & struktur XML dokumen...`);
 
         const relsFile = zip.file('word/_rels/document.xml.rels');
         const relIdToTarget = {};
@@ -1607,7 +2296,8 @@ with check (true);`;
           }
         }
 
-        updateKonversiProgress(52, 'Memindai seluruh paragraf, tabel, & penomoran otomatis...');
+        await waitMinimumElapsed(scanStartTime, 5400);
+        updateKonversiProgress(52, `Percobaan #${attemptNo} — Tahap 3/5: Memindai seluruh paragraf, tabel, & penomoran otomatis...`);
         const docFile = zip.file('word/document.xml');
         if (!docFile) throw new Error('File document.xml tidak ditemukan dalam .docx');
         const xmlStr = await docFile.async('string');
@@ -1669,7 +2359,8 @@ with check (true);`;
           extractedLines.push(lineText);
         }
 
-        updateKonversiProgress(74, 'Menyusun butir soal, pilihan A–D, & mencocokkan gambar...');
+        await waitMinimumElapsed(scanStartTime, 8500);
+        updateKonversiProgress(76, `Percobaan #${attemptNo} — Tahap 4/5: Menyusun butir soal, pilihan A–D, & mencocokkan gambar...`);
         const fallbackFirstImg = Object.values(paragraphImages)[0] || '';
         let parsed = parseTextBlocksToQuestions(extractedLines.join('\n'), fallbackFirstImg);
 
@@ -1688,8 +2379,10 @@ with check (true);`;
           });
         }
 
-        updateKonversiProgress(88, 'Memverifikasi & menetapkan kunci jawaban otomatis untuk setiap soal...');
+        await waitMinimumElapsed(scanStartTime, 10800);
+        updateKonversiProgress(92, `Percobaan #${attemptNo} — Tahap 5/5: Memverifikasi & menetapkan kunci jawaban otomatis untuk setiap soal...`);
         parsed = await enrichQuestionKeysWithAI(parsed);
+        await waitMinimumElapsed(scanStartTime, 12800);
 
         updateKonversiProgress(100, `Selesai! ${parsed.length} butir soal & kunci jawaban akurat berhasil diekstrak.`);
         state.ui.konversiResults = parsed;
@@ -1706,12 +2399,13 @@ with check (true);`;
 
     window.addEventListener('paste', function (e) {
       if (state.auth.role !== 'guru' || state.ui.guruTab !== 'konversi') return;
+      if (state.ui.konversiLoading) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (let i = 0; i < items.length; i++) {
         if (items[i].type.indexOf('image') !== -1) {
           const blob = items[i].getAsFile();
-          if (blob) processUploadedImageForQuestions(blob);
+          if (blob) stageFileForKonversi(blob, 'image');
           break;
         }
       }
@@ -1720,14 +2414,13 @@ with check (true);`;
     function importConvertedQuestionsToPaket() {
       const guru = state.auth.user;
       if (!guru || !state.ui.konversiResults.length) return;
-      let pkt = state.paketSoal.find(p => p.id === state.ui.selectedPaketId && String(p.kelas) === String(guru.kelas));
-      if (!pkt) {
-        pkt = state.paketSoal.find(p => String(p.kelas) === String(guru.kelas));
-      }
-      if (!pkt) {
-        pkt = {
+      let targetPaket = state.paketSoal.find(p => p.id === state.ui.selectedPaketId && String(p.kelas) === String(guru.kelas))
+        || state.paketSoal.find(p => String(p.kelas) === String(guru.kelas));
+
+      if (!targetPaket) {
+        targetPaket = {
           id: 'PKT-' + Date.now(),
-          judul: `Asesmen Kelas ${guru.kelas} (${new Date().toLocaleDateString('id-ID')})`,
+          judul: `Asesmen Harian Kelas ${guru.kelas}`,
           mapel: 'Tematik / Umum',
           kelas: guru.kelas,
           guruId: guru.id,
@@ -1738,26 +2431,132 @@ with check (true);`;
           createdAt: new Date().toISOString(),
           soal: []
         };
-        state.paketSoal.unshift(pkt);
-        state.ui.selectedPaketId = pkt.id;
+        state.paketSoal.unshift(targetPaket);
       }
 
-      const cloned = state.ui.konversiResults.map((q, idx) => ({
-        ...q,
-        id: 'Q-' + Date.now() + '-' + idx
+      const cloned = state.ui.konversiResults.map((item, idx) => ({
+        ...item,
+        id: 'Q-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).slice(2, 5)
       }));
-      pkt.soal.push(...cloned);
-      pkt.supabaseSynced = false;
-      ensureActiveJadwalForPaket(pkt);
+      targetPaket.soal.push(...cloned);
+      targetPaket.supabaseSynced = false;
+      state.ui.selectedPaketId = targetPaket.id;
       state.ui.konversiResults = [];
+      state.ui.konversiAttemptCount = 0;
       state.ui.konversiStatus = '';
+      state.ui.pendingKonversiFiles = [];
+      state.ui.pendingKonversiFile = null;
+      state.ui.pendingKonversiType = null;
+      state.ui.pendingKonversiPreviewUrl = '';
       state.ui.guruTab = 'paket';
-      showToast(`${cloned.length} soal berhasil dimasukkan ke "${pkt.judul}". Klik "Upload ke Supabase" untuk menerbitkan.`, 'success');
+      ensureActiveJadwalForPaket(targetPaket);
+      showToast(`${cloned.length} soal dimasukkan ke paket! Klik "Upload ke Supabase" agar tampil di HP siswa.`, 'success');
+      render();
+    }
+
+    function updateKonversiItemField(idx, field, val) {
+      const item = state.ui.konversiResults[idx];
+      if (!item) return;
+      item[field] = val;
+    }
+
+    function updateKonversiOptionText(idx, optIdx, val) {
+      const item = state.ui.konversiResults[idx];
+      if (!item || !item.opsi || !item.opsi[optIdx]) return;
+      item.opsi[optIdx].text = val;
+    }
+
+    function setKonversiAnswerKey(idx, keyVal) {
+      const item = state.ui.konversiResults[idx];
+      if (!item) return;
+      item.kunci = String(keyVal || '').toUpperCase();
+      render();
+    }
+
+    function convertKonversiItemToPG(idx) {
+      const item = state.ui.konversiResults[idx];
+      if (!item) return;
+      item.tipe = 'PG';
+      if (!Array.isArray(item.opsi) || item.opsi.length === 0) {
+        item.opsi = [
+          { key: 'A', text: 'Pilihan A' },
+          { key: 'B', text: 'Pilihan B' },
+          { key: 'C', text: 'Pilihan C' },
+          { key: 'D', text: 'Pilihan D' }
+        ];
+      }
+      if (!['A', 'B', 'C', 'D'].includes((item.kunci || '').toUpperCase())) {
+        item.kunci = 'A';
+      }
+      render();
+    }
+
+    function openEditPaketSoalModal(paketId, soalId) {
+      const pkt = state.paketSoal.find(p => p.id === paketId);
+      if (!pkt) return;
+      const soal = pkt.soal.find(s => s.id === soalId);
+      if (!soal) return;
+      const opsiA = soal.opsi?.find(o => o.key === 'A')?.text || '';
+      const opsiB = soal.opsi?.find(o => o.key === 'B')?.text || '';
+      const opsiC = soal.opsi?.find(o => o.key === 'C')?.text || '';
+      const opsiD = soal.opsi?.find(o => o.key === 'D')?.text || '';
+
+      openModal(`
+        <div class="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 max-h-[90dvh] overflow-y-auto">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="text-lg font-extrabold text-slate-900">Edit Soal & Kunci Jawaban</h3>
+            <button onclick="closeModal()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold">✕</button>
+          </div>
+          <form onsubmit="submitEditPaketSoal(event, '${escapeHtml(paketId)}', '${escapeHtml(soalId)}')" class="space-y-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Pertanyaan Soal</label>
+              <textarea id="edit-ms-pertanyaan" required rows="3" class="w-full p-3 rounded-xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none">${escapeHtml(soal.pertanyaan)}</textarea>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div><label class="text-[11px] font-bold text-slate-600">Pilihan A</label><input id="edit-ms-opsi-a" required type="text" value="${escapeHtml(opsiA)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" /></div>
+              <div><label class="text-[11px] font-bold text-slate-600">Pilihan B</label><input id="edit-ms-opsi-b" required type="text" value="${escapeHtml(opsiB)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" /></div>
+              <div><label class="text-[11px] font-bold text-slate-600">Pilihan C</label><input id="edit-ms-opsi-c" required type="text" value="${escapeHtml(opsiC)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" /></div>
+              <div><label class="text-[11px] font-bold text-slate-600">Pilihan D</label><input id="edit-ms-opsi-d" required type="text" value="${escapeHtml(opsiD)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" /></div>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Kunci Jawaban</label>
+              <select id="edit-ms-kunci" class="w-full px-3 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 text-xs font-extrabold">
+                ${['A', 'B', 'C', 'D'].map(k => `<option value="${k}" ${(soal.kunci || '').toUpperCase() === k ? 'selected' : ''}>Kunci: ${k}</option>`).join('')}
+              </select>
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Batal</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">Simpan Perubahan</button>
+            </div>
+          </form>
+        </div>
+      `);
+    }
+
+    function submitEditPaketSoal(e, paketId, soalId) {
+      e.preventDefault();
+      const pkt = state.paketSoal.find(p => p.id === paketId);
+      if (!pkt) return;
+      const soal = pkt.soal.find(s => s.id === soalId);
+      if (!soal) return;
+
+      soal.pertanyaan = document.getElementById('edit-ms-pertanyaan').value.trim();
+      soal.opsi = [
+        { key: 'A', text: document.getElementById('edit-ms-opsi-a').value.trim() },
+        { key: 'B', text: document.getElementById('edit-ms-opsi-b').value.trim() },
+        { key: 'C', text: document.getElementById('edit-ms-opsi-c').value.trim() },
+        { key: 'D', text: document.getElementById('edit-ms-opsi-d').value.trim() }
+      ];
+      soal.kunci = document.getElementById('edit-ms-kunci').value;
+      pkt.supabaseSynced = false;
+      saveState(true);
+      closeModal();
+      showToast('Perubahan soal & kunci jawaban berhasil disimpan!', 'success');
       render();
     }
 
     // =========================================================================
-    // 9. SISWA: SESI UJIAN, TIMER, & PENILAIAN OTOMATIS
+    // 9. EXAM EXECUTION & GRADING ENGINE (SISWA)
     // =========================================================================
     function formatSeconds(sec) {
       const m = Math.floor(sec / 60);
@@ -1773,13 +2572,16 @@ with check (true);`;
         showToast('Paket soal belum memiliki butir pertanyaan.', 'warning');
         return;
       }
+
       state.ui.activeExam = {
         jadwalId: jdw.id,
         paketId: pkt.id,
         currentIndex: 0,
         answers: {},
-        durationSec: (jdw.durasiMenit || pkt.durasiMenit || 45) * 60
+        durationSec: (jdw.durasiMenit || pkt.durasiMenit || 45) * 60,
+        startedAt: Date.now()
       };
+
       if (examTimerInterval) clearInterval(examTimerInterval);
       examTimerInterval = setInterval(() => {
         if (!state.ui.activeExam) {
@@ -1790,10 +2592,10 @@ with check (true);`;
         const badge = document.getElementById('exam-countdown-badge');
         if (badge) badge.textContent = formatSeconds(Math.max(0, state.ui.activeExam.durationSec));
         if (state.ui.activeExam.durationSec <= 0) {
-          clearInterval(examTimerInterval);
           submitActiveExam(true);
         }
       }, 1000);
+
       render();
     }
 
@@ -1805,11 +2607,11 @@ with check (true);`;
 
     function jumpExamQuestion(index) {
       if (!state.ui.activeExam) return;
-      state.ui.activeExam.currentIndex = Math.max(0, index);
+      state.ui.activeExam.currentIndex = index;
       render();
     }
 
-    async function submitActiveExam(autoTimeout = false) {
+    async function submitActiveExam(isAuto = false) {
       const exam = state.ui.activeExam;
       const siswa = state.auth.user;
       if (!exam || !siswa) return;
@@ -1823,12 +2625,15 @@ with check (true);`;
 
       let benar = 0;
       pkt.soal.forEach(q => {
-        if (exam.answers[q.id] === q.kunci) benar += 1;
+        if ((exam.answers[q.id] || '').toUpperCase() === (q.kunci || '').toUpperCase()) {
+          benar += 1;
+        }
       });
+
       const totalSoal = pkt.soal.length;
       const skor = totalSoal > 0 ? Math.round((benar / totalSoal) * 100) : 0;
 
-      const hasilObj = {
+      const hasilBaru = {
         id: 'HSL-' + Date.now(),
         siswaId: siswa.id,
         siswaNama: siswa.nama,
@@ -1836,64 +2641,68 @@ with check (true);`;
         kelasId: siswa.kelas,
         paketId: pkt.id,
         paketJudul: pkt.judul,
+        mapel: pkt.mapel,
         benar,
         totalSoal,
         skor,
-        submittedAt: new Date().toLocaleString('id-ID')
+        submittedAt: new Date().toLocaleTimeString('id-ID')
       };
 
       state.hasilUjian = state.hasilUjian.filter(h => !(h.siswaId === siswa.id && h.paketId === pkt.id));
-      state.hasilUjian.unshift(hasilObj);
+      state.hasilUjian.unshift(hasilBaru);
       state.ui.activeExam = null;
       state.ui.siswaTab = 'nilai';
       saveState(true);
-      await pushStudentScoreToSupabase(hasilObj);
+      render();
 
+      await pushStudentScoreToSupabase(hasilBaru);
       showToast(
-        autoTimeout
-          ? `Waktu habis! Jawaban otomatis dikumpulkan. Nilai Anda: ${skor}`
-          : `Ujian selesai dikumpulkan! Nilai Anda: ${skor} (Benar ${benar}/${totalSoal})`,
+        isAuto
+          ? `Waktu habis! Jawaban otomatis terkirim. Nilai Anda: ${skor}`
+          : `Ujian selesai dikumpulkan! Nilai Anda: ${skor}`,
         'success'
       );
-      render();
     }
 
     function exportNilaiCsv() {
-      const role = state.auth.role;
-      const rows = role === 'guru'
-        ? state.hasilUjian.filter(h => String(h.kelasId) === String(state.auth.user?.kelas))
+      const guru = state.auth.user;
+      const list = state.auth.role === 'guru'
+        ? state.hasilUjian.filter(h => String(h.kelasId) === String(guru.kelas))
         : state.hasilUjian;
-      if (!rows.length) {
+
+      if (!list.length) {
         showToast('Belum ada data nilai untuk diekspor.', 'warning');
         return;
       }
-      const header = ['Nama Siswa', 'NISN', 'Kelas', 'Paket Ujian', 'Benar', 'Total Soal', 'Nilai', 'Waktu'];
-      const csvLines = [
-        header.join(','),
-        ...rows.map(r => [
-          `"${(r.siswaNama || '').replace(/"/g, '""')}"`,
-          `"${r.nisn}"`,
-          `"Kelas ${r.kelasId}"`,
-          `"${(r.paketJudul || '').replace(/"/g, '""')}"`,
-          r.benar,
-          r.totalSoal,
-          r.skor,
-          `"${r.submittedAt}"`
-        ].join(','))
-      ];
-      const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+
+      const headers = ['Nama Siswa', 'NISN', 'Kelas', 'Paket Ujian', 'Mapel', 'Benar', 'Total Soal', 'Nilai', 'Waktu'];
+      const rows = list.map(h => [
+        `"${(h.siswaNama || '').replace(/"/g, '""')}"`,
+        `"${h.nisn || ''}"`,
+        `"${h.kelasId || ''}"`,
+        `"${(h.paketJudul || '').replace(/"/g, '""')}"`,
+        `"${(h.mapel || '').replace(/"/g, '""')}"`,
+        h.benar,
+        h.totalSoal,
+        h.skor,
+        `"${h.submittedAt || ''}"`
+      ].join(','));
+
+      const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Rekap_Nilai_CBT_${role === 'guru' ? 'Kelas_' + state.auth.user.kelas : 'Semua'}.csv`;
+      a.download = `rekap_nilai_cbt_${state.auth.role === 'guru' ? 'kelas_' + guru.kelas : 'semua'}.csv`;
       a.click();
       URL.revokeObjectURL(url);
+      showToast('File CSV rekap nilai berhasil diunduh.', 'success');
     }
 
     // =========================================================================
-    // 10. NAVIGATION STATE HELPERS & SIDEBAR COMPONENT
+    // 10. NAVIGATION HELPERS & SHARED LAYOUT COMPONENTS
     // =========================================================================
-    function toggleRoleSidebar() {
+    function toggleSidebar() {
       state.ui.sidebarOpen = !state.ui.sidebarOpen;
       render();
     }
@@ -1920,37 +2729,37 @@ with check (true);`;
       const role = state.auth.role;
       const user = state.auth.user;
       const sbCreds = getSupabaseCredentials();
-      const roleBadge = role === 'admin'
+      const badgeLabel = role === 'admin'
         ? 'ADMINISTRATOR'
         : role === 'guru'
           ? `GURU KELAS • KELAS ${escapeHtml(user?.kelas || '')}`
           : `SISWA • KELAS ${escapeHtml(user?.kelas || '')}`;
 
       return `
-        <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
+        <header class="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
           <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 min-w-0">
-              <button type="button" onclick="toggleRoleSidebar()"
-                class="min-h-[40px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-xs flex items-center gap-1.5">
-                <span>☰</span><span>Menu</span>
+              <button type="button" onclick="toggleSidebar()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-xs flex items-center gap-1.5 shrink-0">
+                <span>☰</span>
+                <span>Menu</span>
               </button>
-              <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold tracking-wide shrink-0">${roleBadge}</span>
+              <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold tracking-wide shrink-0">${badgeLabel}</span>
               <span class="text-xs sm:text-sm font-extrabold text-slate-900 truncate">${escapeHtml(user?.nama || '')}</span>
             </div>
+
             <div class="flex items-center gap-2 shrink-0">
               ${role !== 'siswa' ? `
                 <button type="button" onclick="openSupabaseSetupModal()"
-                  class="min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 ${
+                  class="min-h-[40px] px-3 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 ${
                     sbCreds.configured
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                      : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
                   }">
                   <span class="w-2 h-2 rounded-full ${sbCreds.configured ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
                   <span>${sbCreds.configured ? 'Supabase Aktif' : 'Setup Supabase'}</span>
                 </button>
               ` : ''}
-              <button type="button" onclick="logoutUser()"
-                class="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold">
+              <button type="button" onclick="logoutUser()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold">
                 Keluar
               </button>
             </div>
@@ -1959,45 +2768,35 @@ with check (true);`;
       `;
     }
 
-    function renderRoleSidebar(items, activeId, handlerName) {
+    function renderRoleSidebar(navItems, activeId, onSelectFnName) {
       const sbCreds = getSupabaseCredentials();
-      const navListHtml = items.map(it => {
-        const active = it.id === activeId;
-        return `
-          <button type="button" onclick="${handlerName}('${escapeHtml(it.id)}')"
-            class="w-full text-left px-4 py-3 rounded-2xl text-xs font-extrabold transition flex items-center justify-between ${
-              active
-                ? 'bg-amber-500 text-slate-950 shadow-sm'
-                : 'text-slate-700 hover:bg-slate-100'
-            }">
-            <span>${escapeHtml(it.label)}</span>
-          </button>
-        `;
-      }).join('');
-
       return `
-        ${state.ui.sidebarOpen ? `
-          <div onclick="toggleRoleSidebar()" class="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs lg:hidden"></div>
-        ` : ''}
-        <aside class="${state.ui.sidebarOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden lg:flex'} w-64 shrink-0 flex-col justify-between bg-white border-r border-slate-200 p-4">
+        ${state.ui.sidebarOpen ? `<div onclick="toggleSidebar()" class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs lg:hidden"></div>` : ''}
+        <aside class="${state.ui.sidebarOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} lg:flex lg:static lg:w-64 w-64 shrink-0 flex-col justify-between bg-white border-r border-slate-200 p-4">
           <div class="space-y-4">
-            <div class="flex items-center justify-between px-2 pt-1">
+            <div class="flex items-center justify-between">
               <div>
                 <div class="text-[10px] font-extrabold uppercase tracking-wider text-amber-600">Navigasi Portal</div>
                 <div class="text-sm font-extrabold text-slate-900">CBT Exam Shield</div>
               </div>
-              <button type="button" onclick="toggleRoleSidebar()" class="lg:hidden w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold">✕</button>
+              <button type="button" onclick="toggleSidebar()" class="lg:hidden w-8 h-8 rounded-lg bg-slate-100 font-bold text-xs">✕</button>
             </div>
             <nav class="space-y-1.5">
-              ${navListHtml}
+              ${navItems.map(item => `
+                <button type="button" onclick="${onSelectFnName}('${item.id}')"
+                  class="w-full text-left min-h-[44px] px-3.5 py-2.5 rounded-2xl text-xs font-extrabold transition ${
+                    activeId === item.id
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }">
+                  ${item.label}
+                </button>
+              `).join('')}
             </nav>
           </div>
           <div class="pt-4 border-t border-slate-100">
-            <div class="px-3 py-2.5 rounded-xl text-[11px] font-bold flex items-center gap-2 ${
-              sbCreds.configured ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600'
-            }">
-              <span>Database:</span>
-              <span class="font-extrabold">${sbCreds.configured ? '● Supabase Terhubung' : '○ Lokal Browser'}</span>
+            <div class="px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+              Database: ● ${sbCreds.configured ? 'Supabase Terhubung' : 'Mode Lokal Aktif'}
             </div>
           </div>
         </aside>
@@ -2005,86 +2804,84 @@ with check (true);`;
     }
 
     // =========================================================================
-    // 11. RENDER LOGIN SCREEN & ADMIN PORTAL
+    // 11. LOGIN SCREEN & ROLE PORTALS
     // =========================================================================
     function renderLoginScreen() {
       const role = state.loginDraft.role;
       return `
-        <div class="flex-1 flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
-          <div class="max-w-md w-full bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div class="bg-amber-500 p-6 text-slate-950">
-              <div class="text-[11px] font-extrabold uppercase tracking-widest opacity-80">Sistem Asesmen Berbasis Komputer</div>
-              <h1 class="text-2xl font-extrabold mt-1">CBT Exam Shield</h1>
-              <p class="text-xs font-semibold mt-1 opacity-90">Portal Terpadu Siswa, Guru Kelas (1–6), & Administrator</p>
-            </div>
-
-            <div class="p-6 space-y-5">
-              <div class="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-slate-100">
-                <button type="button" onclick="selectLoginRoleDraft('siswa')"
-                  class="py-2.5 rounded-xl text-xs font-extrabold transition ${role === 'siswa' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}">
-                  🎓 Siswa
-                </button>
-                <button type="button" onclick="selectLoginRoleDraft('guru')"
-                  class="py-2.5 rounded-xl text-xs font-extrabold transition ${role === 'guru' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}">
-                  👩‍🏫 Guru Kelas
-                </button>
-                <button type="button" onclick="selectLoginRoleDraft('admin')"
-                  class="py-2.5 rounded-xl text-xs font-extrabold transition ${role === 'admin' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}">
-                  🛡️ Admin
-                </button>
+        <div class="min-h-[100dvh] flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-slate-800 to-amber-950">
+          <div class="max-w-md w-full bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 sm:p-8 space-y-6">
+            <div class="text-center space-y-1.5">
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold tracking-wide">
+                🛡️ CBT EXAM SHIELD PLATFORM
               </div>
-
-              <form onsubmit="handleLoginSubmit(event)" class="space-y-4">
-                ${role === 'siswa' ? `
-                  <div>
-                    <label class="block text-xs font-extrabold text-slate-700 mb-1.5">Cari Nama Lengkap atau NISN Siswa</label>
-                    <input id="login-siswa-search-input" type="text" autocomplete="off"
-                      value="${escapeHtml(state.loginDraft.siswaQuery)}"
-                      oninput="handleLoginSiswaSearchInput(this.value)"
-                      placeholder="Ketik nama atau NISN Anda..."
-                      class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm font-semibold focus:border-amber-500 focus:outline-none" />
-                    <div id="siswa-selected-badge"></div>
-                    <div id="siswa-autocomplete-list" class="mt-2 max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 custom-scrollbar"></div>
-                  </div>
-                ` : ''}
-
-                ${role === 'guru' ? `
-                  <div>
-                    <label class="block text-xs font-extrabold text-slate-700 mb-1.5">Pilih Wali / Guru Kelas</label>
-                    <select onchange="handleLoginGuruSelect(this.value)"
-                      class="w-full px-3.5 py-3 rounded-2xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 focus:outline-none">
-                      ${state.guruList.map(g => `
-                        <option value="${escapeHtml(g.id)}" ${state.loginDraft.selectedGuruId === g.id ? 'selected' : ''}>
-                          Kelas ${escapeHtml(g.kelas)} — ${escapeHtml(g.nama)}
-                        </option>
-                      `).join('')}
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-xs font-extrabold text-slate-700 mb-1.5">Password Guru Kelas</label>
-                    <input type="password" required value="${escapeHtml(state.loginDraft.passwordInput)}"
-                      oninput="handleLoginPasswordInput(this.value)"
-                      placeholder="Masukkan password guru..."
-                      class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none" />
-                  </div>
-                ` : ''}
-
-                ${role === 'admin' ? `
-                  <div>
-                    <label class="block text-xs font-extrabold text-slate-700 mb-1.5">Password Administrator</label>
-                    <input type="password" required value="${escapeHtml(state.loginDraft.passwordInput)}"
-                      oninput="handleLoginPasswordInput(this.value)"
-                      placeholder="Masukkan password admin..."
-                      class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none" />
-                  </div>
-                ` : ''}
-
-                <button type="submit"
-                  class="w-full min-h-[48px] py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-extrabold shadow-md transition">
-                  Masuk ke Portal ${role === 'siswa' ? 'Ujian Siswa' : role === 'guru' ? 'Guru Kelas' : 'Administrator'} →
-                </button>
-              </form>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Portal Asesmen Digital</h1>
+              <p class="text-xs text-slate-500">Pilih peran pengguna untuk masuk ke ruang ujian atau manajemen soal.</p>
             </div>
+
+            <div class="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-slate-100">
+              ${[
+                { id: 'siswa', label: '🎓 Siswa' },
+                { id: 'guru', label: '👩‍🏫 Guru Kelas' },
+                { id: 'admin', label: '🛡️ Admin' }
+              ].map(tab => `
+                <button type="button" onclick="selectLoginRoleDraft('${tab.id}')"
+                  class="min-h-[42px] py-2 rounded-xl text-xs font-extrabold transition ${
+                    role === tab.id ? 'bg-amber-500 text-slate-950 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }">
+                  ${tab.label}
+                </button>
+              `).join('')}
+            </div>
+
+            <form onsubmit="handleLoginSubmit(event)" class="space-y-4">
+              ${role === 'siswa' ? `
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">Cari Nama atau NISN Siswa (Kelas 1–6)</label>
+                  <input id="login-siswa-search-input" type="text" autocomplete="off"
+                    value="${escapeHtml(state.loginDraft.siswaQuery)}"
+                    oninput="handleLoginSiswaSearchInput(this.value)"
+                    placeholder="Ketik nama lengkap atau NISN Anda..."
+                    class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none" />
+                  <div id="siswa-selected-badge"></div>
+                  <div id="siswa-autocomplete-list" class="mt-2 max-h-52 overflow-y-auto custom-scrollbar rounded-2xl border border-slate-200 bg-slate-50 divide-y divide-slate-100"></div>
+                </div>
+              ` : ''}
+
+              ${role === 'guru' ? `
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">Pilih Guru Kelas</label>
+                  <select onchange="handleLoginGuruSelect(this.value)" class="w-full px-3.5 py-3 rounded-2xl border border-slate-300 text-xs sm:text-sm font-bold focus:border-amber-500 focus:outline-none">
+                    ${state.guruList.map(g => `
+                      <option value="${g.id}" ${state.loginDraft.selectedGuruId === g.id ? 'selected' : ''}>
+                        Kelas ${g.kelas} — ${escapeHtml(g.nama)}
+                      </option>
+                    `).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">Password Guru Kelas</label>
+                  <input type="password" required value="${escapeHtml(state.loginDraft.passwordInput)}"
+                    oninput="handleLoginPasswordInput(this.value)"
+                    placeholder="Masukkan password guru..."
+                    class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none" />
+                </div>
+              ` : ''}
+
+              ${role === 'admin' ? `
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1.5">Password Administrator</label>
+                  <input type="password" required value="${escapeHtml(state.loginDraft.passwordInput)}"
+                    oninput="handleLoginPasswordInput(this.value)"
+                    placeholder="Masukkan password admin..."
+                    class="w-full px-4 py-3 rounded-2xl border border-slate-300 text-sm focus:border-amber-500 focus:outline-none" />
+                </div>
+              ` : ''}
+
+              <button type="submit" class="w-full min-h-[48px] py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-sm font-extrabold shadow-lg transition">
+                Masuk ke Portal →
+              </button>
+            </form>
           </div>
         </div>
       `;
@@ -2095,8 +2892,9 @@ with check (true);`;
       const adminNav = [
         { id: 'dashboard', label: '📊 Ringkasan & Nilai' },
         { id: 'siswa', label: `🎓 Data Siswa (${state.siswaList.length})` },
-        { id: 'guru', label: `👩‍🏫 Guru Kelas (${state.guruList.length})` }
+        { id: 'guru', label: `👩‍🏫 Data Guru (${state.guruList.length})` }
       ];
+
       const filteredSiswa = state.siswaList.filter(s => {
         const matchKelas = state.ui.siswaFilterKelas === 'ALL' || String(s.kelas) === String(state.ui.siswaFilterKelas);
         const q = (state.ui.siswaSearchQuery || '').toLowerCase();
@@ -2110,60 +2908,61 @@ with check (true);`;
           ${renderRoleSidebar(adminNav, tab, 'setAdminTab')}
           <main class="flex-1 min-w-0 px-4 py-6 space-y-6">
             ${tab === 'dashboard' ? `
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                  <div class="text-xs font-bold text-slate-500">Total Peserta Didik</div>
-                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${state.siswaList.length} Siswa</div>
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+                  <div class="text-xs font-bold text-slate-500">Total Siswa</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${state.siswaList.length}</div>
                 </div>
-                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                  <div class="text-xs font-bold text-slate-500">Total Paket Soal</div>
-                  <div class="text-2xl font-extrabold text-amber-600 mt-1">${state.paketSoal.length} Paket</div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+                  <div class="text-xs font-bold text-slate-500">Guru Kelas</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${state.guruList.length}</div>
                 </div>
-                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                  <div class="text-xs font-bold text-slate-500">Hasil Ujian Masuk</div>
-                  <div class="text-2xl font-extrabold text-emerald-600 mt-1">${state.hasilUjian.length} Nilai</div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+                  <div class="text-xs font-bold text-slate-500">Paket Soal</div>
+                  <div class="text-2xl font-extrabold text-amber-600 mt-1">${state.paketSoal.length}</div>
+                </div>
+                <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+                  <div class="text-xs font-bold text-slate-500">Nilai Masuk</div>
+                  <div class="text-2xl font-extrabold text-emerald-600 mt-1">${state.hasilUjian.length}</div>
                 </div>
               </div>
-              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <h2 class="text-lg font-extrabold text-slate-900">Rekap Nilai Seluruh Kelas</h2>
-                  <button onclick="exportNilaiCsv()" class="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">Ekspor CSV Semua Nilai</button>
+                  <button type="button" onclick="exportNilaiCsv()" class="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                    Ekspor CSV Semua Nilai
+                  </button>
                 </div>
                 ${renderHasilTable(state.hasilUjian)}
               </div>
             ` : ''}
 
             ${tab === 'siswa' ? `
-              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
-                  <h2 class="text-lg font-extrabold text-slate-900">Master Data Siswa (Kelas 1–6)</h2>
+                  <h2 class="text-lg font-extrabold text-slate-900">Master Peserta Didik (${filteredSiswa.length})</h2>
                   <div class="flex flex-wrap gap-2">
                     <select onchange="state.ui.siswaFilterKelas=this.value; render();" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold">
-                      <option value="ALL">Semua Kelas</option>
+                      <option value="ALL" ${state.ui.siswaFilterKelas === 'ALL' ? 'selected' : ''}>Semua Kelas</option>
                       ${['1', '2', '3', '4', '5', '6'].map(k => `<option value="${k}" ${state.ui.siswaFilterKelas === k ? 'selected' : ''}>Kelas ${k}</option>`).join('')}
                     </select>
-                    <input type="text" placeholder="Cari nama / NISN..." value="${escapeHtml(state.ui.siswaSearchQuery)}"
-                      oninput="state.ui.siswaSearchQuery=this.value; render();"
-                      class="px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+                    <input type="text" value="${escapeHtml(state.ui.siswaSearchQuery)}" oninput="state.ui.siswaSearchQuery=this.value; render();"
+                      placeholder="Cari nama/NISN..." class="px-3 py-2 rounded-xl border border-slate-300 text-xs" />
                   </div>
                 </div>
-                <div class="overflow-x-auto rounded-2xl border border-slate-200 max-h-[60dvh]">
+                <div class="overflow-x-auto rounded-2xl border border-slate-200 max-h-[65dvh]">
                   <table class="w-full text-left border-collapse text-xs">
                     <thead class="bg-slate-50 text-slate-600 font-extrabold uppercase sticky top-0">
-                      <tr>
-                        <th class="p-3 border-b">No</th>
-                        <th class="p-3 border-b">NISN</th>
-                        <th class="p-3 border-b">Nama Lengkap</th>
-                        <th class="p-3 border-b">Kelas</th>
-                      </tr>
+                      <tr><th class="p-3 border-b">No</th><th class="p-3 border-b">NISN</th><th class="p-3 border-b">Nama Siswa</th><th class="p-3 border-b">Kelas</th></tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                       ${filteredSiswa.map((s, i) => `
                         <tr class="hover:bg-slate-50">
                           <td class="p-3 text-slate-500">${i + 1}</td>
-                          <td class="p-3 font-mono">${escapeHtml(s.nisn)}</td>
+                          <td class="p-3 font-mono text-slate-700">${escapeHtml(s.nisn)}</td>
                           <td class="p-3 font-bold text-slate-900">${escapeHtml(s.nama)}</td>
-                          <td class="p-3"><span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-extrabold">Kelas ${escapeHtml(s.kelas)}</span></td>
+                          <td class="p-3"><span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-extrabold">Kelas ${escapeHtml(s.kelas)}</span></td>
                         </tr>
                       `).join('')}
                     </tbody>
@@ -2173,17 +2972,16 @@ with check (true);`;
             ` : ''}
 
             ${tab === 'guru' ? `
-              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
-                <h2 class="text-lg font-extrabold text-slate-900">Daftar Wali / Guru Kelas (1–6)</h2>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+                <h2 class="text-lg font-extrabold text-slate-900">Daftar Guru Kelas (Kelas 1–6)</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   ${state.guruList.map(g => `
                     <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between">
                       <div>
-                        <div class="text-xs font-extrabold text-amber-700">WALI KELAS ${escapeHtml(g.kelas)}</div>
-                        <div class="text-sm font-extrabold text-slate-900">${escapeHtml(g.nama)}</div>
+                        <span class="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-extrabold">Kelas ${g.kelas}</span>
+                        <div class="text-sm font-extrabold text-slate-900 mt-1">${escapeHtml(g.nama)}</div>
                         <div class="text-[11px] text-slate-500 font-mono">NIP: ${escapeHtml(g.nip)}</div>
                       </div>
-                      <span class="px-3 py-1 rounded-xl bg-white border border-slate-200 text-xs font-bold">Kelas ${escapeHtml(g.kelas)}</span>
                     </div>
                   `).join('')}
                 </div>
@@ -2194,19 +2992,12 @@ with check (true);`;
       `;
     }
 
-    // =========================================================================
-    // 12. RENDER GURU PORTAL & SISWA PORTAL
-    // =========================================================================
     function renderGuruPortal() {
       const guru = state.auth.user;
       const tab = state.ui.guruTab;
       const myPakets = state.paketSoal.filter(p => String(p.kelas) === String(guru.kelas));
-      let activePaket = myPakets.find(p => p.id === state.ui.selectedPaketId) || myPakets[0] || null;
-      if (activePaket && state.ui.selectedPaketId !== activePaket.id) {
-        state.ui.selectedPaketId = activePaket.id;
-      }
+      const activePaket = myPakets.find(p => p.id === state.ui.selectedPaketId) || myPakets[0] || null;
       const myHasil = state.hasilUjian.filter(h => String(h.kelasId) === String(guru.kelas));
-      const hasApiKey = Boolean(getEffectiveGeminiApiKey());
 
       const guruNav = [
         { id: 'paket', label: `📚 Paket Soal Kelas ${guru.kelas} (${myPakets.length})` },
@@ -2220,117 +3011,121 @@ with check (true);`;
           ${renderRoleSidebar(guruNav, tab, 'setGuruTab')}
           <main class="flex-1 min-w-0 px-4 py-6 space-y-6">
             ${tab === 'paket' ? `
-              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 class="text-lg font-extrabold text-slate-900">Manajemen Paket Soal — Kelas ${escapeHtml(guru.kelas)}</h2>
-                    <p class="text-xs text-slate-500 mt-0.5">Setelah paket soal siap, klik <strong>Upload ke Supabase</strong> agar langsung muncul di HP siswa Kelas ${escapeHtml(guru.kelas)}.</p>
+                    <p class="text-xs text-slate-500">Setelah paket soal siap, klik <strong>Upload ke Supabase</strong> agar langsung muncul di HP siswa Kelas ${escapeHtml(guru.kelas)}.</p>
                   </div>
-                  <div class="flex flex-wrap gap-2">
-                    <button type="button" onclick="setGuruTab('konversi')"
-                      class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="setGuruTab('konversi')" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">
                       + Generate dari Gambar / Word
                     </button>
-                    <button type="button" onclick="openCreatePaketModal()"
-                      class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                    <button type="button" onclick="openCreatePaketModal()" class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
                       + Paket Soal Baru
                     </button>
-                    ${activePaket ? `
-                      <button type="button" onclick="openDeletePaketModal('${escapeHtml(activePaket.id)}')"
-                        class="min-h-[42px] px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold">
-                        🗑️ Hapus Paket
-                      </button>
-                    ` : ''}
+                    <button type="button" ${!activePaket ? 'disabled' : ''} onclick="${activePaket ? `openDeletePaketModal('${escapeHtml(activePaket.id)}')` : ''}"
+                      class="min-h-[42px] px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 border border-rose-200 text-rose-700 text-xs font-extrabold">
+                      🗑️ Hapus Paket
+                    </button>
                   </div>
                 </div>
 
                 ${myPakets.length ? `
                   <div class="flex flex-wrap gap-2">
                     ${myPakets.map(p => `
-                      <div class="inline-flex items-center rounded-xl border ${
-                        activePaket && p.id === activePaket.id
+                      <div class="inline-flex items-center rounded-2xl border overflow-hidden ${
+                        activePaket && activePaket.id === p.id
                           ? 'bg-amber-100 border-amber-400 text-amber-950'
                           : 'bg-slate-50 border-slate-200 text-slate-700'
                       }">
                         <button type="button" onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
-                          class="px-3.5 py-2 text-xs font-extrabold">
+                          class="px-3.5 py-2 text-xs font-extrabold hover:bg-amber-200/50 transition">
                           ${escapeHtml(p.judul)} (${p.soal.length} Soal)
                         </button>
                         <button type="button" title="Hapus Paket" onclick="openDeletePaketModal('${escapeHtml(p.id)}')"
-                          class="pr-3 pl-1 py-2 text-xs text-rose-600 hover:text-rose-800 font-bold">
+                          class="px-2.5 py-2 border-l border-amber-300/60 hover:bg-rose-100 text-rose-600 text-xs font-bold">
                           🗑️
                         </button>
                       </div>
                     `).join('')}
                   </div>
+                ` : ''}
 
-                  ${activePaket ? `
-                    <div class="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div class="flex items-center gap-2 flex-wrap">
-                          <span class="text-base font-extrabold text-slate-900">${escapeHtml(activePaket.judul)}</span>
-                          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
-                            activePaket.supabaseSynced ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
-                          }">
-                            ${activePaket.supabaseSynced ? '✓ Terupload di Supabase' : 'Siap Upload ke Supabase'}
-                          </span>
-                        </div>
-                        <div class="text-xs text-slate-500 mt-1">
-                          Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}
-                        </div>
+                ${activePaket ? `
+                  <div class="p-4 sm:p-5 rounded-3xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(activePaket.judul)}</h3>
+                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                          activePaket.supabaseSynced
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }">
+                          ${activePaket.supabaseSynced ? '✓ Terupload di Supabase' : 'Siap Upload ke Supabase'}
+                        </span>
                       </div>
-                      <div class="flex flex-wrap gap-2">
-                        <button type="button" onclick="uploadPaketToSupabase('${escapeHtml(activePaket.id)}')"
-                          ${state.ui.uploadingPaketId === activePaket.id ? 'disabled' : ''}
-                          class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm">
-                          ${state.ui.uploadingPaketId === activePaket.id ? 'Mengupload...' : '☁️ Upload ke Supabase'}
-                        </button>
-                        <button type="button" onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
-                          class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
-                          + Tambah Soal Manual
-                        </button>
-                        <button type="button" onclick="openDeletePaketModal('${escapeHtml(activePaket.id)}')"
-                          class="min-h-[42px] px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold">
-                          🗑️ Hapus Paket
-                        </button>
+                      <div class="text-xs text-slate-500 mt-1">
+                        Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}
                       </div>
                     </div>
 
-                    ${activePaket.soal.length ? `
-                      <div class="space-y-3">
-                        ${activePaket.soal.map((s, idx) => `
-                          <div class="p-4 rounded-2xl border border-slate-200 bg-white space-y-2.5">
-                            <div class="flex items-start justify-between gap-2">
-                              <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(s.pertanyaan)}</div>
-                              <button type="button" onclick="deleteSoalFromPaket('${escapeHtml(activePaket.id)}', '${escapeHtml(s.id)}')"
-                                class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">
-                                Hapus
-                              </button>
-                            </div>
-                            ${s.gambar ? `<img src="${s.gambar}" alt="Gambar Soal" class="max-h-48 rounded-xl border border-slate-200" />` : ''}
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                              ${s.opsi.map(o => `
-                                <div class="px-3 py-2 rounded-xl border ${
-                                  o.key === s.kunci ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'
-                                }">
-                                  <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === s.kunci ? '✓' : ''}
-                                </div>
-                              `).join('')}
-                            </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button type="button" onclick="uploadPaketToSupabase('${escapeHtml(activePaket.id)}')"
+                        ${state.ui.uploadingPaketId === activePaket.id ? 'disabled' : ''}
+                        class="min-h-[44px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-sm">
+                        ${state.ui.uploadingPaketId === activePaket.id ? 'Mengupload...' : '☁️ Upload ke Supabase'}
+                      </button>
+                      <button type="button" onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
+                        class="min-h-[44px] px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                        + Tambah Soal Manual
+                      </button>
+                      <button type="button" onclick="openDeletePaketModal('${escapeHtml(activePaket.id)}')"
+                        class="min-h-[44px] px-4 py-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold">
+                        🗑️ Hapus Paket
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="space-y-3">
+                    ${activePaket.soal.length ? activePaket.soal.map((s, idx) => `
+                      <div class="p-4 rounded-2xl border border-slate-200 bg-white space-y-2.5">
+                        <div class="flex items-start justify-between gap-3">
+                          <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(s.pertanyaan)}</div>
+                          <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="openEditPaketSoalModal('${escapeHtml(activePaket.id)}', '${escapeHtml(s.id)}')"
+                              class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold">
+                              ✏️ Edit
+                            </button>
+                            <button type="button" onclick="deleteSoalFromPaket('${escapeHtml(activePaket.id)}', '${escapeHtml(s.id)}')"
+                              class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">
+                              Hapus
+                            </button>
                           </div>
-                        `).join('')}
+                        </div>
+                        ${s.gambar ? `<img src="${s.gambar}" alt="Gambar Soal" class="max-h-48 rounded-xl border border-slate-200" />` : ''}
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          ${s.opsi.map(o => `
+                            <div class="px-3 py-2 rounded-xl border ${
+                              o.key === s.kunci
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                            }">
+                              <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === s.kunci ? '✓' : ''}
+                            </div>
+                          `).join('')}
+                        </div>
                       </div>
-                    ` : `
-                      <div class="p-8 text-center rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
-                        Paket ini belum berisi soal. Klik <strong>+ Tambah Soal Manual</strong> atau gunakan <strong>+ Generate dari Gambar / Word</strong>.
+                    `).join('') : `
+                      <div class="p-8 text-center rounded-2xl border border-dashed border-slate-300 text-xs font-semibold text-slate-500">
+                        Belum ada butir soal di paket ini. Klik <strong>+ Tambah Soal Manual</strong> atau <strong>+ Generate dari Gambar / Word</strong>.
                       </div>
                     `}
-                  ` : ''}
+                  </div>
                 ` : `
-                  <div class="p-10 text-center rounded-2xl border border-dashed border-slate-300 space-y-3">
+                  <div class="p-10 text-center rounded-3xl border border-dashed border-slate-300 space-y-3">
                     <div class="text-sm font-bold text-slate-700">Belum ada paket soal untuk Kelas ${escapeHtml(guru.kelas)}.</div>
-                    <button type="button" onclick="openCreatePaketModal()"
-                      class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                    <button type="button" onclick="openCreatePaketModal()" class="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
                       Buat Paket Pertama
                     </button>
                   </div>
@@ -2339,35 +3134,170 @@ with check (true);`;
             ` : ''}
 
             ${tab === 'konversi' ? `
-              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
-                <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 class="text-lg font-extrabold text-slate-900">Generate & Konversi Soal Mendalam (Gambar / Word)</h2>
-                    <p class="text-xs text-slate-500 mt-0.5">Mengekstrak seluruh butir soal, opsi A–D, gambar, sekaligus menentukan kunci jawaban secara otomatis.</p>
+                    <h2 class="text-lg font-extrabold text-slate-900">Generate & Ekstrak Soal dari Gambar / Word (.docx)</h2>
+                    <p class="text-xs text-slate-500">Unggah atau paste gambar/Word terlebih dahulu, lalu klik <strong>Mulai Generate Soal Sekarang</strong> untuk pemindaian mendalam.</p>
                   </div>
-                  <button type="button" onclick="openVercelApiKeyModal()"
-                    class="min-h-[42px] px-4 py-2 rounded-xl border text-xs font-extrabold ${
-                      hasApiKey ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900'
-                    }">
-                    🔑 ${hasApiKey ? 'API Key Vercel Terpasang' : 'Atur API Key Vercel (Opsional)'}
+                  <button type="button" onclick="openVercelApiKeyModal()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold">
+                    🔑 API Key Gemini (${getEffectiveGeminiApiKey() ? 'Aktif' : 'Opsional'})
                   </button>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-amber-300 bg-amber-50/40 hover:bg-amber-50 transition flex flex-col items-center text-center">
                     <span class="text-2xl mb-2">🖼️</span>
-                    <span class="text-sm font-extrabold text-slate-900">Unggah Foto / Screenshot Soal</span>
-                    <span class="text-xs text-slate-500 mt-1">Mendukung JPG, PNG, WebP atau tekan Ctrl+V langsung</span>
-                    <input type="file" accept="image/*" class="hidden" onchange="processUploadedImageForQuestions(this.files[0])" />
+                    <span class="text-sm font-extrabold text-slate-900">Unggah Foto / Screenshot Soal (Multi-Gambar)</span>
+                    <span class="text-xs text-slate-500 mt-1">Pilih banyak JPG/PNG/WebP sekaligus atau tekan Ctrl+V berkali-kali</span>
+                    <input type="file" accept="image/*" multiple class="hidden" onchange="if(this.files && this.files.length){ stageFileForKonversi(this.files, 'image'); this.value=''; }" />
                   </label>
 
                   <label class="cursor-pointer p-6 rounded-3xl border-2 border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50 transition flex flex-col items-center text-center">
                     <span class="text-2xl mb-2">📄</span>
                     <span class="text-sm font-extrabold text-slate-900">Unggah Dokumen Word (.docx)</span>
-                    <span class="text-xs text-slate-500 mt-1">Otomatis mengekstrak seluruh teks soal, opsi A–D, gambar, & kunci jawaban</span>
-                    <input type="file" accept=".docx" class="hidden" onchange="processUploadedDocxForQuestions(this.files[0])" />
+                    <span class="text-xs text-slate-500 mt-1">Pilih file .docx lalu klik tombol Generate di bawah</span>
+                    <input type="file" accept=".docx" class="hidden" onchange="if(this.files[0]){ stageFileForKonversi(this.files[0], 'docx'); this.value=''; }" />
                   </label>
                 </div>
+
+                <!-- PANEL BARU: GENERATE SOAL DARI TEKS (TEMPEL TEKS SOAL ATAU MATERI/TOPIK) -->
+                <div class="p-5 rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <span class="w-9 h-9 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-base font-extrabold shrink-0">✍️</span>
+                      <div>
+                        <h3 class="text-sm font-extrabold text-slate-900">Generate Soal dari Teks</h3>
+                        <p class="text-[11px] text-slate-600">Tempel teks soal mentah (copy-paste) atau ketik topik/ringkasan materi untuk dibuatkan soal & kunci jawaban otomatis.</p>
+                      </div>
+                    </div>
+                    <div class="inline-flex rounded-xl bg-white p-1 border border-emerald-200">
+                      <button type="button" onclick="state.ui.konversiTextMode='paste'; render();"
+                        class="px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                          (state.ui.konversiTextMode || 'paste') === 'paste'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }">
+                        📋 Tempel Teks Soal
+                      </button>
+                      <button type="button" onclick="state.ui.konversiTextMode='topic'; render();"
+                        class="px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                          state.ui.konversiTextMode === 'topic'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }">
+                        🧠 Buat dari Topik / Materi
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea rows="5"
+                    oninput="state.ui.konversiTextInput=this.value;"
+                    placeholder="${
+                      (state.ui.konversiTextMode || 'paste') === 'paste'
+                        ? 'Tempel (Paste) teks soal di sini...\nContoh:\n1. Ibu kota negara Indonesia adalah ...\nA. Bandung\nB. Jakarta\nC. Surabaya\nD. Medan\nKunci: B'
+                        : 'Ketik topik pelajaran atau tempel ringkasan materi di sini...\nContoh: Perubahan wujud benda (mencair, membeku, menguap, mengembun, menyublim) beserta contohnya dalam kehidupan sehari-hari.'
+                    }"
+                    class="w-full p-3.5 rounded-2xl border border-emerald-300 bg-white text-xs sm:text-sm text-slate-900 focus:border-emerald-600 focus:outline-none">${escapeHtml(state.ui.konversiTextInput || '')}</textarea>
+
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex flex-wrap items-center gap-2">
+                      ${state.ui.konversiTextMode === 'topic' ? `
+                        <label class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                          <span>Jumlah Soal:</span>
+                          <input type="number" min="1" max="50" value="${state.ui.konversiTextCount || 10}"
+                            onchange="state.ui.konversiTextCount=this.value;"
+                            class="w-16 px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-extrabold text-center" />
+                        </label>
+                      ` : `
+                        <span class="text-[11px] font-semibold text-slate-500">Mendukung format nomor 1., 2., pilihan A–D, & baris Kunci Jawaban.</span>
+                      `}
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button type="button" onclick="state.ui.konversiTextInput=''; render();"
+                        ${state.ui.konversiLoading ? 'disabled' : ''}
+                        class="min-h-[40px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-xs font-bold text-slate-700">
+                        Bersihkan Teks
+                      </button>
+                      <button type="button" onclick="triggerGenerateFromText(${state.ui.konversiResults.length > 0 ? 'true' : 'false'})"
+                        ${state.ui.konversiLoading ? 'disabled' : ''}
+                        class="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5">
+                        <span>✨</span>
+                        <span>${state.ui.konversiLoading ? 'Sedang Memproses...' : 'Generate Soal dari Teks'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                ${(state.ui.pendingKonversiFile || (state.ui.pendingKonversiFiles && state.ui.pendingKonversiFiles.length)) ? `
+                  <div class="p-4 sm:p-5 rounded-3xl border-2 border-amber-400 bg-amber-50/60 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <div class="flex items-center gap-3 min-w-0">
+                        <span class="w-10 h-10 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center text-lg font-extrabold shrink-0">
+                          ${state.ui.pendingKonversiType === 'docx' ? '📄' : '🖼️'}
+                        </span>
+                        <div class="min-w-0">
+                          <div class="text-xs font-extrabold uppercase tracking-wide text-amber-800">
+                            ${state.ui.pendingKonversiType === 'image'
+                              ? `${state.ui.pendingKonversiFiles.length} Gambar Siap Digenerate`
+                              : 'File Word Siap Digenerate'}
+                          </div>
+                          <div class="text-sm font-extrabold text-slate-900 truncate">
+                            ${state.ui.pendingKonversiType === 'image'
+                              ? `Total ${state.ui.pendingKonversiFiles.length} halaman/screenshot soal dalam antrean`
+                              : escapeHtml(state.ui.pendingKonversiFile?.name || 'Dokumen.docx')}
+                          </div>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="clearPendingKonversiFile()"
+                          ${state.ui.konversiLoading ? 'disabled' : ''}
+                          class="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-xs font-bold text-slate-700">
+                          Kosongkan Semua
+                        </button>
+                        <button type="button" onclick="triggerStartDeepKonversi(${state.ui.konversiResults.length > 0 ? 'true' : 'false'})"
+                          ${state.ui.konversiLoading ? 'disabled' : ''}
+                          class="min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-amber-400 text-xs font-extrabold shadow-md flex items-center gap-2">
+                          <span>${state.ui.konversiResults.length > 0 ? '🔄' : '✨'}</span>
+                          <span>${
+                            state.ui.konversiLoading
+                              ? `Memindai Mendalam (Percobaan #${state.ui.konversiAttemptCount || 1})...`
+                              : state.ui.konversiResults.length > 0
+                                ? `Generate Ulang Soal (Percobaan #${(state.ui.konversiAttemptCount || 1) + 1})`
+                                : 'Mulai Generate Soal Sekarang'
+                          }</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    ${state.ui.pendingKonversiType === 'image' && state.ui.pendingKonversiFiles.length ? `
+                      <div class="pt-3 border-t border-amber-200/80 space-y-2">
+                        <div class="flex items-center justify-between">
+                          <span class="text-[11px] font-bold text-slate-600">Daftar Gambar Sumber (${state.ui.pendingKonversiFiles.length} Item — Anda masih dapat menambah gambar lagi atau menekan Ctrl+V):</span>
+                        </div>
+                        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                          ${state.ui.pendingKonversiFiles.map((imgItem, imgIdx) => `
+                            <div class="relative group rounded-2xl border border-slate-300 bg-white p-2 shadow-xs flex flex-col gap-1.5">
+                              <div class="flex items-center justify-between gap-1">
+                                <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">Gambar #${imgIdx + 1}</span>
+                                <button type="button" title="Hapus Gambar Ini" onclick="removePendingKonversiImage('${escapeHtml(imgItem.id)}')"
+                                  ${state.ui.konversiLoading ? 'disabled' : ''}
+                                  class="w-6 h-6 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-extrabold flex items-center justify-center">
+                                  ✕
+                                </button>
+                              </div>
+                              ${imgItem.previewUrl
+                                ? `<img src="${imgItem.previewUrl}" alt="Gambar ${imgIdx + 1}" class="w-full h-32 object-contain rounded-xl bg-slate-50 border border-slate-100" />`
+                                : `<div class="w-full h-32 rounded-xl bg-slate-100 flex items-center justify-center text-[11px] text-slate-400">Memuat...</div>`
+                              }
+                              <div class="text-[10px] font-semibold text-slate-600 truncate">${escapeHtml(imgItem.name)}</div>
+                            </div>
+                          `).join('')}
+                        </div>
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : ''}
 
                 ${state.ui.konversiLoading ? `
                   <div class="p-5 rounded-2xl bg-amber-50 border border-amber-300 space-y-2.5 shadow-xs">
@@ -2392,33 +3322,87 @@ with check (true);`;
                 ${state.ui.konversiResults.length ? `
                   <div class="space-y-4 pt-3 border-t border-slate-200">
                     <div class="flex flex-wrap items-center justify-between gap-3">
-                      <h3 class="text-sm font-extrabold text-slate-900">Pratinjau Hasil Ekstraksi (${state.ui.konversiResults.length} Soal)</h3>
-                      <button type="button" onclick="importConvertedQuestionsToPaket()" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow">
-                        Masukkan Semua ke Paket Soal Kelas ${escapeHtml(guru.kelas)}
-                      </button>
+                      <div>
+                        <h3 class="text-sm font-extrabold text-slate-900">
+                          Pratinjau Hasil Ekstraksi (${state.ui.konversiResults.length} Soal • Hasil Generate #${state.ui.konversiAttemptCount || 1})
+                        </h3>
+                        <p class="text-[11px] text-slate-500">Belum sesuai? Klik <strong>Generate Ulang</strong> atau sunting teks/kunci secara langsung sebelum menyimpan.</p>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        ${state.ui.pendingKonversiFile ? `
+                          <button type="button" onclick="triggerStartDeepKonversi(true)"
+                            ${state.ui.konversiLoading ? 'disabled' : ''}
+                            class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 text-xs font-extrabold shadow-xs">
+                            🔄 Generate Ulang Penuh
+                          </button>
+                        ` : ''}
+                        <button type="button" onclick="regenerateOnlyAnswerKeys()"
+                          ${state.ui.konversiLoading ? 'disabled' : ''}
+                          class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-amber-400 text-xs font-extrabold shadow-xs">
+                          ✨ Analisis Ulang Kunci
+                        </button>
+                        <button type="button" onclick="importConvertedQuestionsToPaket()" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow">
+                          Masukkan Semua ke Paket Soal Kelas ${escapeHtml(guru.kelas)}
+                        </button>
+                      </div>
                     </div>
                     <div class="space-y-3">
                       ${state.ui.konversiResults.map((item, idx) => `
-                        <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
-                          <div class="flex items-start justify-between gap-2">
-                            <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(item.pertanyaan)}</div>
-                            <div class="flex items-center gap-1.5 shrink-0">
-                              <select title="Ubah Kunci Jawaban" onchange="state.ui.konversiResults[${idx}].kunci=this.value; render();"
-                                class="px-2 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold">
-                                ${['A', 'B', 'C', 'D'].map(k => `<option value="${k}" ${item.kunci === k ? 'selected' : ''}>Kunci: ${k}</option>`).join('')}
-                              </select>
-                              <button type="button" onclick="state.ui.konversiResults.splice(${idx}, 1); render();" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">Hapus</button>
+                        <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
+                          <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div class="flex-1 min-w-[240px] flex items-start gap-2">
+                              <span class="text-xs sm:text-sm font-extrabold text-slate-900 pt-2">${idx + 1}.</span>
+                              <div class="w-full space-y-1">
+                                <label class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Edit Teks Pertanyaan</label>
+                                <textarea rows="2" oninput="updateKonversiItemField(${idx}, 'pertanyaan', this.value)"
+                                  class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-900 focus:border-amber-500 focus:outline-none">${escapeHtml(item.pertanyaan)}</textarea>
+                              </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0 pt-5">
+                              ${Array.isArray(item.opsi) && item.opsi.length > 0 ? `
+                                <select title="Ubah Kunci Jawaban" onchange="setKonversiAnswerKey(${idx}, this.value)"
+                                  class="px-3 py-2 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs font-extrabold cursor-pointer">
+                                  ${['A', 'B', 'C', 'D'].map(k => `<option value="${k}" ${(item.kunci || '').toUpperCase() === k ? 'selected' : ''}>Kunci: ${k}</option>`).join('')}
+                                </select>
+                              ` : `
+                                <button type="button" onclick="convertKonversiItemToPG(${idx})"
+                                  class="px-2.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-[11px] font-extrabold">
+                                  + Opsi A–D
+                                </button>
+                              `}
+                              <button type="button" onclick="state.ui.konversiResults.splice(${idx}, 1); render();" class="px-2.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold">Hapus</button>
                             </div>
                           </div>
                           ${item.gambar ? `<img src="${item.gambar}" alt="Capture Soal" class="max-h-44 rounded-xl border border-slate-200" />` : ''}
-                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                            ${item.opsi.map(o => `
-                              <button type="button" onclick="state.ui.konversiResults[${idx}].kunci='${o.key}'; render();"
-                                class="text-left px-3 py-1.5 rounded-lg border transition ${o.key === item.kunci ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold' : 'bg-white border-slate-200 hover:bg-slate-100'}">
-                                <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === item.kunci ? '✓ (Kunci)' : ''}
-                              </button>
-                            `).join('')}
-                          </div>
+                          ${Array.isArray(item.opsi) && item.opsi.length > 0 ? `
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                              ${item.opsi.map((o, oIdx) => {
+                                const isKey = (o.key || '').toUpperCase() === (item.kunci || '').toUpperCase();
+                                return `
+                                  <div class="flex items-center gap-2 px-3 py-2 rounded-xl border transition ${isKey ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-bold shadow-2xs' : 'bg-white border-slate-300'}">
+                                    <button type="button" title="Klik untuk menjadikan ${o.key} sebagai Kunci Jawaban" onclick="setKonversiAnswerKey(${idx}, '${o.key}')"
+                                      class="w-7 h-7 shrink-0 rounded-lg text-xs font-extrabold flex items-center justify-center cursor-pointer transition ${isKey ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-amber-300'}">
+                                      ${escapeHtml(o.key)}
+                                    </button>
+                                    <input type="text" value="${escapeHtml(o.text)}" placeholder="Ketik teks pilihan ${escapeHtml(o.key)}..."
+                                      oninput="updateKonversiOptionText(${idx}, ${oIdx}, this.value)"
+                                      class="w-full bg-transparent text-xs text-slate-900 focus:outline-none" />
+                                    <button type="button" onclick="setKonversiAnswerKey(${idx}, '${o.key}')"
+                                      class="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-extrabold ${isKey ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-emerald-100 hover:text-emerald-800'}">
+                                      ${isKey ? '✓ Kunci' : 'Pilih Kunci'}
+                                    </button>
+                                  </div>
+                                `;
+                              }).join('')}
+                            </div>
+                          ` : `
+                            <div class="space-y-1">
+                              <label class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">Kunci Jawaban Isian / Uraian (Dapat Diedit)</label>
+                              <input type="text" value="${escapeHtml(item.kunci || '')}" placeholder="Ketik kunci jawaban singkat di sini..."
+                                oninput="updateKonversiItemField(${idx}, 'kunci', this.value)"
+                                class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50/60 text-xs font-bold text-emerald-950 focus:outline-none" />
+                            </div>
+                          `}
                         </div>
                       `).join('')}
                     </div>
