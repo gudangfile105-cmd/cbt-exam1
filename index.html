@@ -62,8 +62,11 @@
 
     const STORAGE_KEY = 'cbt_exam_shield_state_v7';
     const GEMINI_KEY_STORAGE = 'cbt_gemini_api_key_v1';
-    const FIREBASE_RTDB_URL = 'https://cbt-exam-shield-sdn-default-rtdb.firebaseio.com/ngadiboyo_cbt_v1.json';
-    const KVDB_FALLBACK_URL = 'https://kvdb.io/8xP4nQ9vL2mR7wK5tJ3zB1/sdn_ngadiboyo_cbt_v1';
+    const NTFY_SYNC_TOPIC = 'cbt_sdn_ngadiboyo_sync_v1_948271';
+    const NTFY_PUBLISH_URL = `https://ntfy.sh/${NTFY_SYNC_TOPIC}`;
+    const NTFY_POLL_URL = `https://ntfy.sh/${NTFY_SYNC_TOPIC}/json?poll=1&since=24h`;
+    const PASTE_RS_URL = 'https://paste.rs/';
+    let latestCloudPasteUrl = localStorage.getItem('cbt_latest_paste_url') || '';
 
     // =========================================================================
     // 2. DATA MASTER GURU & 145 SISWA (KELAS 1 - 6)
@@ -514,27 +517,51 @@
     }
 
     async function pullFromRestCloud() {
-      const endpoints = [FIREBASE_RTDB_URL, KVDB_FALLBACK_URL];
-      for (const url of endpoints) {
+      try {
+        const res = await fetch(`${NTFY_POLL_URL}&_t=${Date.now()}`, {
+          method: 'GET',
+          cache: 'no-store'
+        });
+        if (res.ok) {
+          const rawLines = await res.text();
+          const lines = rawLines.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          let latestPayload = null;
+          for (let i = lines.length - 1; i >= 0; i--) {
+            try {
+              const evt = JSON.parse(lines[i]);
+              if (evt && evt.message) {
+                const candidate = JSON.parse(evt.message);
+                if (candidate && (Array.isArray(candidate.paketSoal) || Array.isArray(candidate.jadwalUjian))) {
+                  latestPayload = candidate;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
+          if (latestPayload) {
+            cloudSyncStatusText = 'Cloud Tersinkron';
+            const hash = JSON.stringify(latestPayload);
+            if (hash !== lastCloudHash) {
+              lastCloudHash = hash;
+              const changed = mergeRemotePayload(latestPayload);
+              if (changed && !state.ui.activeExam) {
+                render();
+                return;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      if (latestCloudPasteUrl) {
         try {
-          const sep = url.includes('?') ? '&' : '?';
-          const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
-            method: 'GET',
-            headers: { 'Accept': 'application/json' },
-            cache: 'no-store'
-          });
-          if (!res.ok) continue;
-          const text = await res.text();
-          if (!text || text === 'null') continue;
-          cloudSyncStatusText = 'Cloud Tersinkron';
-          if (text === lastCloudHash) return;
-          const data = JSON.parse(text);
-          if (data && (Array.isArray(data.paketSoal) || Array.isArray(data.jadwalUjian))) {
-            lastCloudHash = text;
-            const changed = mergeRemotePayload(data);
-            if (changed && !state.ui.activeExam) {
-              render();
-              return;
+          const r2 = await fetch(latestCloudPasteUrl, { cache: 'no-store' });
+          if (r2.ok) {
+            const data = JSON.parse(await r2.text());
+            if (data && (Array.isArray(data.paketSoal) || Array.isArray(data.jadwalUjian))) {
+              cloudSyncStatusText = 'Cloud Tersinkron';
+              const changed = mergeRemotePayload(data);
+              if (changed && !state.ui.activeExam) render();
             }
           }
         } catch (_) {}
@@ -546,7 +573,7 @@
         ...p,
         soal: (p.soal || []).map(s => ({
           ...s,
-          gambar: (s.gambar && s.gambar.length > 95000) ? '' : (s.gambar || '')
+          gambar: (s.gambar && s.gambar.length > 18000) ? '' : (s.gambar || '')
         }))
       }));
 
@@ -570,20 +597,30 @@
       let pushedOk = false;
 
       try {
-        const r1 = await fetch(FIREBASE_RTDB_URL, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+        const r1 = await fetch(NTFY_PUBLISH_URL, {
+          method: 'POST',
+          headers: {
+            'Title': 'CBT_SYNC',
+            'Cache': 'yes'
+          },
           body: serialized
         });
         if (r1.ok) pushedOk = true;
       } catch (_) {}
 
       try {
-        const r2 = await fetch(KVDB_FALLBACK_URL, {
+        const r2 = await fetch(PASTE_RS_URL, {
           method: 'POST',
           body: serialized
         });
-        if (r2.ok) pushedOk = true;
+        if (r2.ok) {
+          const pasteUrl = (await r2.text()).trim();
+          if (pasteUrl.startsWith('http')) {
+            latestCloudPasteUrl = pasteUrl;
+            localStorage.setItem('cbt_latest_paste_url', pasteUrl);
+            pushedOk = true;
+          }
+        }
       } catch (_) {}
 
       cloudSyncStatusText = pushedOk ? 'Cloud Tersinkron' : 'Mode Lokal (Cek Internet)';
@@ -1097,7 +1134,10 @@
     }
 
     function parseTextBlocksToQuestions(rawText, attachedImage = '') {
-      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const normalizedText = rawText
+        .replace(/\s+([B-Db-d])[\.\)]\s+/g, '\n$1. ')
+        .replace(/([a-zA-Z0-9\?\.\!])([B-Db-d])[\.\)]\s+/g, '$1\n$2. ');
+      const lines = normalizedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       const questions = [];
       let current = null;
 
