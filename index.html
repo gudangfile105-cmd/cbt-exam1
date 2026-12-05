@@ -1139,6 +1139,63 @@ with check (true);`;
       render();
     }
 
+    function openDeletePaketModal(paketId) {
+      const pkt = state.paketSoal.find(p => p.id === paketId);
+      if (!pkt) return;
+      openModal(`
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+          <div class="flex items-center justify-between mb-3">
+            <span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[11px] font-extrabold">KONFIRMASI HAPUS PAKET</span>
+            <button onclick="closeModal()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold">✕</button>
+          </div>
+          <h3 class="text-lg font-extrabold text-slate-900">Hapus Paket Soal Ini?</h3>
+          <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+            Anda akan menghapus paket <strong>"${escapeHtml(pkt.judul)}"</strong> (${pkt.soal.length} soal) beserta jadwal ujiannya dari perangkat ini${pkt.supabaseSynced ? ' dan database Supabase' : ''}. Tindakan ini tidak dapat dibatalkan.
+          </p>
+          <div class="flex justify-end gap-2 pt-5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Batal</button>
+            <button type="button" onclick="confirmDeletePaketSoal('${escapeHtml(pkt.id)}')" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow">
+              Ya, Hapus Paket
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    async function confirmDeletePaketSoal(paketId) {
+      const pkt = state.paketSoal.find(p => p.id === paketId);
+      if (!pkt) {
+        closeModal();
+        return;
+      }
+      const deletedTitle = pkt.judul;
+      const wasSynced = Boolean(pkt.supabaseSynced);
+
+      state.paketSoal = state.paketSoal.filter(p => p.id !== paketId);
+      state.jadwalUjian = state.jadwalUjian.filter(j => j.paketId !== paketId);
+
+      const guruKelas = state.auth.user?.kelas;
+      const nextPaket = state.paketSoal.find(p => String(p.kelas) === String(guruKelas));
+      state.ui.selectedPaketId = nextPaket ? nextPaket.id : '';
+
+      saveState(true);
+      closeModal();
+      render();
+
+      if (wasSynced) {
+        const sb = getSupabaseClient();
+        if (sb) {
+          try {
+            await sb.from(SUPABASE_TABLE).delete().eq('id', paketId);
+          } catch (err) {
+            console.warn('Gagal menghapus dari Supabase:', err);
+          }
+        }
+      }
+
+      showToast(`Paket soal "${deletedTitle}" berhasil dihapus.`, 'success');
+    }
+
     // =========================================================================
     // 8. GENERATE & KONVERSI SOAL (GEMINI AI + VERCEL API KEY + LOCAL OCR/DOCX)
     // =========================================================================
@@ -2146,15 +2203,21 @@ with check (true);`;
                 ${myPakets.length ? `
                   <div class="flex flex-wrap gap-2">
                     ${myPakets.map(p => `
-                      <button onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
-                        class="px-4 py-2.5 rounded-2xl text-xs font-extrabold border transition flex items-center gap-2 ${
-                          activePaket && activePaket.id === p.id
-                            ? 'bg-amber-100 border-amber-400 text-amber-950'
-                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }">
-                        <span>${escapeHtml(p.judul)} (${p.soal.length} Soal)</span>
-                        ${p.supabaseSynced ? `<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">Supabase ✓</span>` : ''}
-                      </button>
+                      <div class="inline-flex items-center rounded-2xl border transition overflow-hidden ${
+                        activePaket && activePaket.id === p.id
+                          ? 'bg-amber-100 border-amber-400 text-amber-950'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }">
+                        <button type="button" onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
+                          class="px-4 py-2.5 text-xs font-extrabold flex items-center gap-2">
+                          <span>${escapeHtml(p.judul)} (${p.soal.length} Soal)</span>
+                          ${p.supabaseSynced ? `<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">Supabase ✓</span>` : ''}
+                        </button>
+                        <button type="button" title="Hapus Paket Soal" onclick="openDeletePaketModal('${escapeHtml(p.id)}')"
+                          class="px-2.5 py-2.5 text-rose-600 hover:bg-rose-100 text-xs font-extrabold border-l border-slate-200/70">
+                          🗑️
+                        </button>
+                      </div>
                     `).join('')}
                   </div>
                 ` : `
@@ -2186,6 +2249,11 @@ with check (true);`;
                         <button type="button" onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
                           class="min-h-[42px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
                           + Tambah Soal Manual
+                        </button>
+                        <button type="button" onclick="openDeletePaketModal('${escapeHtml(activePaket.id)}')"
+                          class="min-h-[42px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold flex items-center gap-1.5">
+                          <span>🗑️</span>
+                          <span>Hapus Paket</span>
                         </button>
                       </div>
                     </div>
