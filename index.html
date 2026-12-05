@@ -14,6 +14,8 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <!-- Tesseract.js untuk OCR fallback lokal -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- Supabase JS Client v2 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     body {
       font-family: 'Inter', sans-serif;
@@ -60,13 +62,15 @@
       console.warn('Caught promise rejection:', e.reason);
     });
 
-    const STORAGE_KEY = 'cbt_exam_shield_state_v7';
+    const STORAGE_KEY = 'cbt_exam_shield_state_v8';
     const GEMINI_KEY_STORAGE = 'cbt_gemini_api_key_v1';
-    const NTFY_SYNC_TOPIC = 'cbt_sdn_ngadiboyo_sync_v1_948271';
-    const NTFY_PUBLISH_URL = `https://ntfy.sh/${NTFY_SYNC_TOPIC}`;
-    const NTFY_POLL_URL = `https://ntfy.sh/${NTFY_SYNC_TOPIC}/json?poll=1&since=24h`;
-    const PASTE_RS_URL = 'https://paste.rs/';
-    let latestCloudPasteUrl = localStorage.getItem('cbt_latest_paste_url') || '';
+    const SUPABASE_URL_STORAGE = 'cbt_supabase_url_v1';
+    const SUPABASE_KEY_STORAGE = 'cbt_supabase_anon_key_v1';
+    const SUPABASE_TABLE = 'cbt_paket_soal';
+
+    // Default placeholder (dapat diisi via tombol Konfigurasi Supabase atau meta tag)
+    const DEFAULT_SUPABASE_URL = '';
+    const DEFAULT_SUPABASE_ANON_KEY = '';
 
     // =========================================================================
     // 2. DATA MASTER GURU & 145 SISWA (KELAS 1 - 6)
@@ -272,7 +276,8 @@
           konversiLoading: false,
           konversiStatus: '',
           konversiResults: [],
-          activeExam: null
+          activeExam: null,
+          uploadingPaketId: null
         },
         guruList: MASTER_GURU,
         siswaList: siswaList,
@@ -286,6 +291,7 @@
             guruNama: 'DWI ANA WALUYANINGTYAS',
             durasiMenit: 45,
             status: 'Terbit',
+            supabaseSynced: false,
             createdAt: new Date().toISOString(),
             soal: [
               {
@@ -349,9 +355,7 @@
     let state = loadState();
     let saveTimer = null;
     let examTimerInterval = null;
-    let lastCloudHash = '';
-    let cloudPollInterval = null;
-    let cloudSyncStatusText = 'Menghubungkan Cloud...';
+    let supabasePollInterval = null;
 
     function loadState() {
       const base = createInitialState();
@@ -387,7 +391,6 @@
             updatedAt: Date.now()
           };
           localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-          pushToCloudAuto(payload);
         } catch (err) {
           console.warn('Storage quota warning:', err);
         }
@@ -396,7 +399,7 @@
         persist();
       } else {
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(persist, 250);
+        saveTimer = setTimeout(persist, 200);
       }
     }
 
@@ -413,233 +416,317 @@
     });
 
     // =========================================================================
-    // 4. SINKRONISASI CLOUD OTOMATIS LINTAS PERANGKAT & JARINGAN (ZERO-CONFIG)
+    // 4. SUPABASE DATABASE CLIENT & REAL-TIME SYNC (UPLOAD PAKET & AMBIL SOAL)
     // =========================================================================
-    let firestoreModule = null;
-    let firestoreDb = null;
-    let cloudSyncConnected = false;
+    function getSupabaseCredentials() {
+      const url = (
+        localStorage.getItem(SUPABASE_URL_STORAGE) ||
+        window.SUPABASE_URL ||
+        document.querySelector('meta[name="supabase-url"]')?.content ||
+        DEFAULT_SUPABASE_URL
+      ).trim();
 
-    function mergeRemotePayload(data) {
-      if (!data || typeof data !== 'object') return false;
-      let changed = false;
+      const key = (
+        localStorage.getItem(SUPABASE_KEY_STORAGE) ||
+        window.SUPABASE_ANON_KEY ||
+        document.querySelector('meta[name="supabase-anon-key"]')?.content ||
+        DEFAULT_SUPABASE_ANON_KEY
+      ).trim();
 
-      if (Array.isArray(data.paketSoal)) {
-        const localMap = new Map(state.paketSoal.map(p => [p.id, p]));
-        data.paketSoal.forEach(remoteP => {
-          const localP = localMap.get(remoteP.id);
-          if (!localP || (remoteP.soal?.length || 0) >= (localP.soal?.length || 0)) {
-            localMap.set(remoteP.id, remoteP);
-          }
-        });
-        const mergedPaket = Array.from(localMap.values());
-        if (JSON.stringify(mergedPaket) !== JSON.stringify(state.paketSoal)) {
-          state.paketSoal = mergedPaket;
-          changed = true;
-        }
-      }
-
-      if (Array.isArray(data.jadwalUjian)) {
-        const localMap = new Map(state.jadwalUjian.map(j => [j.id, j]));
-        data.jadwalUjian.forEach(remoteJ => localMap.set(remoteJ.id, remoteJ));
-        const mergedJadwal = Array.from(localMap.values());
-        if (JSON.stringify(mergedJadwal) !== JSON.stringify(state.jadwalUjian)) {
-          state.jadwalUjian = mergedJadwal;
-          changed = true;
-        }
-      }
-
-      if (Array.isArray(data.hasilUjian)) {
-        const localMap = new Map(state.hasilUjian.map(h => [`${h.siswaId}_${h.paketId}`, h]));
-        data.hasilUjian.forEach(remoteH => {
-          const key = `${remoteH.siswaId}_${remoteH.paketId}`;
-          if (!localMap.has(key)) localMap.set(key, remoteH);
-        });
-        const mergedHasil = Array.from(localMap.values());
-        if (JSON.stringify(mergedHasil) !== JSON.stringify(state.hasilUjian)) {
-          state.hasilUjian = mergedHasil;
-          changed = true;
-        }
-      }
-
-      if (changed) {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            siswaList: state.siswaList,
-            paketSoal: state.paketSoal,
-            jadwalUjian: state.jadwalUjian,
-            hasilUjian: state.hasilUjian,
-            shieldLogs: state.shieldLogs
-          }));
-        } catch (_) {}
-      }
-      return changed;
+      return { url, key, configured: Boolean(url && key && url.startsWith('http')) };
     }
 
-    async function initCloudSync() {
+    function getSupabaseClient() {
+      const { url, key, configured } = getSupabaseCredentials();
+      if (!configured || typeof window.supabase === 'undefined') return null;
       try {
-        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-          const cfg = JSON.parse(__firebase_config);
-          const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-cbt-app';
-          const { initializeApp } = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js');
-          const { getAuth, signInAnonymously, signInWithCustomToken } = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js');
-          const fs = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js');
+        return window.supabase.createClient(url, key);
+      } catch (err) {
+        console.warn('Supabase client init error:', err);
+        return null;
+      }
+    }
 
-          const app = initializeApp(cfg);
-          const auth = getAuth(app);
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            await signInWithCustomToken(auth, __initial_auth_token);
-          } else {
-            await signInAnonymously(auth);
+    function openSupabaseSetupModal() {
+      const creds = getSupabaseCredentials();
+      const sqlSnippet = `-- Jalankan SQL ini di SQL Editor Supabase Anda (1x saja)
+create table if not exists public.cbt_paket_soal (
+  id text primary key,
+  kelas text not null,
+  judul text not null,
+  mapel text not null,
+  guru_id text,
+  guru_nama text,
+  durasi_menit integer default 45,
+  token text,
+  status text default 'Aktif',
+  soal_json jsonb not null default '[]'::jsonb,
+  hasil_json jsonb not null default '[]'::jsonb,
+  updated_at timestamptz default now()
+);
+
+alter table public.cbt_paket_soal enable row level security;
+
+create policy "Akses Publik Baca Tulis CBT"
+on public.cbt_paket_soal
+for all
+using (true)
+with check (true);`;
+
+      openModal(`
+        <div class="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 max-h-[92dvh] overflow-y-auto custom-scrollbar space-y-5">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">DATABASE CLOUD SUPABASE</span>
+              <h3 class="text-lg font-extrabold text-slate-900 mt-1">Tata Cara & Koneksi Database Supabase</h3>
+            </div>
+            <button onclick="closeModal()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold">✕</button>
+          </div>
+
+          <div class="space-y-2.5 text-xs text-slate-700 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+            <div class="font-extrabold text-slate-900 text-sm">Langkah Cepat Menghubungkan Supabase:</div>
+            <ol class="list-decimal list-inside space-y-1.5 leading-relaxed">
+              <li>Buat proyek gratis di <strong>supabase.com</strong> → buka menu <strong>SQL Editor</strong> → tempel & klik <strong>Run</strong> pada kode SQL di bawah ini.</li>
+              <li>Buka menu <strong>Project Settings → API</strong> di Supabase, lalu salin <strong>Project URL</strong> dan <strong>anon public key</strong> ke form di bawah.</li>
+              <li>Setelah disimpan, klik tombol <strong>Upload ke Supabase</strong> pada paket soal Anda. Siswa di HP/jaringan mana pun akan otomatis menerima soal sesuai kelasnya!</li>
+            </ol>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-extrabold text-slate-800">1. Skrip SQL Tabel Supabase (Klik Salin)</label>
+              <button type="button" onclick="copySupabaseSql()" class="px-3 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-700">
+                Salin Kode SQL
+              </button>
+            </div>
+            <textarea id="supabase-sql-code" readonly rows="7" class="w-full p-3 rounded-xl bg-slate-900 text-emerald-300 font-mono text-[11px] leading-relaxed">${escapeHtml(sqlSnippet)}</textarea>
+          </div>
+
+          <form onsubmit="saveSupabaseCredentials(event)" class="space-y-3 pt-1">
+            <div class="text-xs font-extrabold text-slate-800">2. Masukkan Kredensial API Proyek Supabase</div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Supabase Project URL</label>
+              <input id="sb-url-input" required type="url" value="${escapeHtml(creds.url)}" placeholder="https://xxxxxxxxxxxx.supabase.co"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono focus:border-emerald-500 focus:outline-none" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Supabase Anon Public Key</label>
+              <input id="sb-key-input" required type="text" value="${escapeHtml(creds.key)}" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono focus:border-emerald-500 focus:outline-none" />
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Tutup</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow">
+                Simpan & Hubungkan Supabase
+              </button>
+            </div>
+          </form>
+        </div>
+      `);
+    }
+
+    function copySupabaseSql() {
+      const el = document.getElementById('supabase-sql-code');
+      if (!el) return;
+      el.select();
+      navigator.clipboard?.writeText(el.value);
+      showToast('Kode SQL tabel Supabase berhasil disalin!', 'success');
+    }
+
+    async function saveSupabaseCredentials(e) {
+      e.preventDefault();
+      const url = document.getElementById('sb-url-input').value.trim().replace(/\/$/, '');
+      const key = document.getElementById('sb-key-input').value.trim();
+      localStorage.setItem(SUPABASE_URL_STORAGE, url);
+      localStorage.setItem(SUPABASE_KEY_STORAGE, key);
+      closeModal();
+      showToast('Konfigurasi Supabase tersimpan! Menguji koneksi...', 'info');
+      await pullFromSupabaseDatabase(true);
+      render();
+    }
+
+    async function uploadPaketToSupabase(paketId) {
+      const pkt = state.paketSoal.find(p => p.id === paketId);
+      if (!pkt) return;
+      if (!pkt.soal || pkt.soal.length === 0) {
+        showToast('Paket soal masih kosong! Tambahkan soal minimal 1 nomor sebelum upload ke Supabase.', 'warning');
+        return;
+      }
+
+      const sb = getSupabaseClient();
+      if (!sb) {
+        showToast('Atur URL & Anon Key Supabase terlebih dahulu.', 'warning');
+        openSupabaseSetupModal();
+        return;
+      }
+
+      state.ui.uploadingPaketId = paketId;
+      render();
+
+      try {
+        ensureActiveJadwalForPaket(pkt);
+        const jdw = state.jadwalUjian.find(j => j.paketId === pkt.id);
+        const hasilTerkait = state.hasilUjian.filter(h => h.paketId === pkt.id);
+
+        const rowPayload = {
+          id: pkt.id,
+          kelas: String(pkt.kelas),
+          judul: pkt.judul,
+          mapel: pkt.mapel,
+          guru_id: pkt.guruId,
+          guru_nama: pkt.guruNama,
+          durasi_menit: pkt.durasiMenit || 45,
+          token: jdw ? jdw.token : generateTokenCode(),
+          status: 'Aktif',
+          soal_json: pkt.soal,
+          hasil_json: hasilTerkait,
+          updated_at: new Date().toISOString()
+        };
+
+        const { error } = await sb
+          .from(SUPABASE_TABLE)
+          .upsert(rowPayload, { onConflict: 'id' });
+
+        if (error) {
+          throw error;
+        }
+
+        pkt.supabaseSynced = true;
+        pkt.lastUploadedAt = new Date().toLocaleTimeString('id-ID');
+        saveState(true);
+        showToast(`Sukses! Paket "${pkt.judul}" (${pkt.soal.length} soal) telah terupload ke Supabase untuk Siswa Kelas ${pkt.kelas}.`, 'success');
+      } catch (err) {
+        console.error('Supabase upload error:', err);
+        showToast(`Gagal upload ke Supabase: ${err.message || 'Periksa tabel cbt_paket_soal & RLS policy'}`, 'error');
+      } finally {
+        state.ui.uploadingPaketId = null;
+        render();
+      }
+    }
+
+    async function pushStudentScoreToSupabase(hasilBaru) {
+      const sb = getSupabaseClient();
+      if (!sb || !hasilBaru) return;
+      try {
+        const { data: existingRow } = await sb
+          .from(SUPABASE_TABLE)
+          .select('hasil_json')
+          .eq('id', hasilBaru.paketId)
+          .maybeSingle();
+
+        const currentList = Array.isArray(existingRow?.hasil_json) ? existingRow.hasil_json : [];
+        const filtered = currentList.filter(h => h.siswaId !== hasilBaru.siswaId);
+        filtered.unshift(hasilBaru);
+
+        await sb
+          .from(SUPABASE_TABLE)
+          .update({ hasil_json: filtered, updated_at: new Date().toISOString() })
+          .eq('id', hasilBaru.paketId);
+      } catch (err) {
+        console.warn('Gagal mengirim nilai ke Supabase:', err);
+      }
+    }
+
+    async function pullFromSupabaseDatabase(showFeedback = false) {
+      const sb = getSupabaseClient();
+      if (!sb) {
+        if (showFeedback) showToast('Supabase belum dikonfigurasi.', 'warning');
+        return;
+      }
+
+      try {
+        let query = sb.from(SUPABASE_TABLE).select('*').eq('status', 'Aktif');
+        if (state.auth.role === 'siswa' && state.auth.user?.kelas) {
+          query = query.eq('kelas', String(state.auth.user.kelas));
+        } else if (state.auth.role === 'guru' && state.auth.user?.kelas) {
+          query = query.eq('kelas', String(state.auth.user.kelas));
+        }
+
+        const { data, error } = await query;
+        if (error) throw error;
+        if (!Array.isArray(data)) return;
+
+        let changed = false;
+        const paketMap = new Map(state.paketSoal.map(p => [p.id, p]));
+        const jadwalMap = new Map(state.jadwalUjian.map(j => [j.paketId, j]));
+        const hasilMap = new Map(state.hasilUjian.map(h => [`${h.siswaId}_${h.paketId}`, h]));
+
+        data.forEach(row => {
+          const remoteSoal = Array.isArray(row.soal_json) ? row.soal_json : [];
+          const syncedPaket = {
+            id: row.id,
+            judul: row.judul,
+            mapel: row.mapel,
+            kelas: String(row.kelas),
+            guruId: row.guru_id || 'G' + row.kelas,
+            guruNama: row.guru_nama || 'Guru Kelas ' + row.kelas,
+            durasiMenit: row.durasi_menit || 45,
+            status: 'Terbit',
+            supabaseSynced: true,
+            createdAt: row.updated_at || new Date().toISOString(),
+            soal: remoteSoal
+          };
+
+          const existingPkt = paketMap.get(row.id);
+          if (!existingPkt || JSON.stringify(existingPkt.soal) !== JSON.stringify(remoteSoal) || existingPkt.judul !== syncedPaket.judul) {
+            paketMap.set(row.id, syncedPaket);
+            changed = true;
           }
-          firestoreDb = fs.getFirestore(app);
-          firestoreModule = { ...fs, appId };
-          cloudSyncConnected = true;
 
-          const docRef = fs.doc(firestoreDb, 'artifacts', appId, 'public', 'data', 'cbt_sync', 'shared_state');
-          fs.onSnapshot(docRef, (snap) => {
-            if (!snap.exists()) return;
-            const changed = mergeRemotePayload(snap.data());
-            if (changed && !state.ui.activeExam) render();
-          }, () => {});
-          return;
+          if (!jadwalMap.has(row.id)) {
+            jadwalMap.set(row.id, {
+              id: 'JDW-' + row.id,
+              paketId: row.id,
+              judul: row.judul,
+              mapel: row.mapel,
+              kelas: String(row.kelas),
+              guruId: row.guru_id || 'G' + row.kelas,
+              guruNama: row.guru_nama || 'Guru Kelas ' + row.kelas,
+              token: row.token || 'CBT' + row.kelas,
+              durasiMenit: row.durasi_menit || 45,
+              status: 'Aktif'
+            });
+            changed = true;
+          }
+
+          if (Array.isArray(row.hasil_json)) {
+            row.hasil_json.forEach(h => {
+              const k = `${h.siswaId}_${h.paketId}`;
+              if (!hasilMap.has(k)) {
+                hasilMap.set(k, h);
+                changed = true;
+              }
+            });
+          }
+        });
+
+        if (changed) {
+          state.paketSoal = Array.from(paketMap.values());
+          state.jadwalUjian = Array.from(jadwalMap.values());
+          state.hasilUjian = Array.from(hasilMap.values());
+          saveState(true);
+          if (!state.ui.activeExam) render();
+        }
+
+        if (showFeedback) {
+          showToast(`Sinkronisasi Supabase sukses (${data.length} paket soal ditemukan).`, 'success');
         }
       } catch (err) {
-        console.warn('Firebase runtime unavailable, switching to REST cloud sync:', err);
+        console.warn('Pull Supabase error:', err);
+        if (showFeedback) {
+          showToast(`Gagal mengambil data dari Supabase: ${err.message || 'Cek koneksi/tabel'}`, 'error');
+        }
       }
+    }
 
-      await pullFromRestCloud();
-      if (cloudPollInterval) clearInterval(cloudPollInterval);
-      cloudPollInterval = setInterval(async () => {
+    function startSupabaseAutoSync() {
+      pullFromSupabaseDatabase(false);
+      if (supabasePollInterval) clearInterval(supabasePollInterval);
+      supabasePollInterval = setInterval(() => {
         if (!state.ui.activeExam) {
-          await pullFromRestCloud();
+          pullFromSupabaseDatabase(false);
         }
-      }, 2500);
-    }
-
-    async function pullFromRestCloud() {
-      try {
-        const res = await fetch(`${NTFY_POLL_URL}&_t=${Date.now()}`, {
-          method: 'GET',
-          cache: 'no-store'
-        });
-        if (res.ok) {
-          const rawLines = await res.text();
-          const lines = rawLines.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-          let latestPayload = null;
-          for (let i = lines.length - 1; i >= 0; i--) {
-            try {
-              const evt = JSON.parse(lines[i]);
-              if (evt && evt.message) {
-                const candidate = JSON.parse(evt.message);
-                if (candidate && (Array.isArray(candidate.paketSoal) || Array.isArray(candidate.jadwalUjian))) {
-                  latestPayload = candidate;
-                  break;
-                }
-              }
-            } catch (_) {}
-          }
-          if (latestPayload) {
-            cloudSyncStatusText = 'Cloud Tersinkron';
-            const hash = JSON.stringify(latestPayload);
-            if (hash !== lastCloudHash) {
-              lastCloudHash = hash;
-              const changed = mergeRemotePayload(latestPayload);
-              if (changed && !state.ui.activeExam) {
-                render();
-                return;
-              }
-            }
-          }
-        }
-      } catch (_) {}
-
-      if (latestCloudPasteUrl) {
-        try {
-          const r2 = await fetch(latestCloudPasteUrl, { cache: 'no-store' });
-          if (r2.ok) {
-            const data = JSON.parse(await r2.text());
-            if (data && (Array.isArray(data.paketSoal) || Array.isArray(data.jadwalUjian))) {
-              cloudSyncStatusText = 'Cloud Tersinkron';
-              const changed = mergeRemotePayload(data);
-              if (changed && !state.ui.activeExam) render();
-            }
-          }
-        } catch (_) {}
-      }
-    }
-
-    async function pushToCloudAuto(payload) {
-      const safePaket = (payload.paketSoal || []).map(p => ({
-        ...p,
-        soal: (p.soal || []).map(s => ({
-          ...s,
-          gambar: (s.gambar && s.gambar.length > 18000) ? '' : (s.gambar || '')
-        }))
-      }));
-
-      const compactPayload = {
-        paketSoal: safePaket,
-        jadwalUjian: payload.jadwalUjian,
-        hasilUjian: payload.hasilUjian,
-        updatedAt: Date.now()
-      };
-
-      if (cloudSyncConnected && firestoreDb && firestoreModule) {
-        try {
-          const { doc, setDoc, appId } = firestoreModule;
-          const docRef = doc(firestoreDb, 'artifacts', appId, 'public', 'data', 'cbt_sync', 'shared_state');
-          await setDoc(docRef, compactPayload, { merge: true });
-        } catch (_) {}
-      }
-
-      const serialized = JSON.stringify(compactPayload);
-      lastCloudHash = serialized;
-      let pushedOk = false;
-
-      try {
-        const r1 = await fetch(NTFY_PUBLISH_URL, {
-          method: 'POST',
-          headers: {
-            'Title': 'CBT_SYNC',
-            'Cache': 'yes'
-          },
-          body: serialized
-        });
-        if (r1.ok) pushedOk = true;
-      } catch (_) {}
-
-      try {
-        const r2 = await fetch(PASTE_RS_URL, {
-          method: 'POST',
-          body: serialized
-        });
-        if (r2.ok) {
-          const pasteUrl = (await r2.text()).trim();
-          if (pasteUrl.startsWith('http')) {
-            latestCloudPasteUrl = pasteUrl;
-            localStorage.setItem('cbt_latest_paste_url', pasteUrl);
-            pushedOk = true;
-          }
-        }
-      } catch (_) {}
-
-      cloudSyncStatusText = pushedOk ? 'Cloud Tersinkron' : 'Mode Lokal (Cek Internet)';
-      return pushedOk;
-    }
-
-    async function forceManualCloudSync() {
-      showToast('Menyinkronkan data paket soal & nilai terbaru...', 'info');
-      const ok = await pushToCloudAuto({
-        paketSoal: state.paketSoal,
-        jadwalUjian: state.jadwalUjian,
-        hasilUjian: state.hasilUjian
-      });
-      await pullFromRestCloud();
-      render();
-      showToast(
-        ok ? 'Sinkronisasi cloud berhasil! Data siap di semua perangkat.' : 'Sinkronisasi lokal selesai. Pastikan koneksi internet aktif.',
-        ok ? 'success' : 'warning'
-      );
+      }, 4000);
     }
 
     // =========================================================================
@@ -672,7 +759,7 @@
         el.style.opacity = '0';
         el.style.transform = 'translateY(8px)';
         setTimeout(() => el.remove(), 300);
-      }, 3200);
+      }, 3400);
     }
 
     function openModal(htmlContent) {
@@ -786,7 +873,7 @@
           user: { id: 'ADMIN-1', nama: 'Administrator CBT' }
         };
         state.loginDraft.passwordInput = '';
-        pullFromRestCloud();
+        pullFromSupabaseDatabase(false);
         showToast('Berhasil masuk sebagai Administrator.', 'success');
         render();
         return;
@@ -810,7 +897,7 @@
         state.loginDraft.passwordInput = '';
         const firstPaket = state.paketSoal.find(p => p.kelas === guru.kelas);
         if (firstPaket) state.ui.selectedPaketId = firstPaket.id;
-        pullFromRestCloud();
+        pullFromSupabaseDatabase(false);
         showToast(`Selamat datang, ${guru.nama} (Kelas ${guru.kelas}).`, 'success');
         render();
         return;
@@ -831,7 +918,7 @@
           role: 'siswa',
           user: siswa
         };
-        pullFromRestCloud();
+        pullFromSupabaseDatabase(false);
         showToast(`Selamat mengerjakan ujian, ${siswa.nama} (Kelas ${siswa.kelas}).`, 'success');
         render();
       }
@@ -887,24 +974,6 @@
       saveState(true);
     }
 
-    async function publishPaketToCloudNow(paketId) {
-      const pkt = state.paketSoal.find(x => x.id === paketId);
-      if (!pkt) return;
-      ensureActiveJadwalForPaket(pkt);
-      const ok = await pushToCloudAuto({
-        paketSoal: state.paketSoal,
-        jadwalUjian: state.jadwalUjian,
-        hasilUjian: state.hasilUjian
-      });
-      render();
-      showToast(
-        ok
-          ? `Paket "${pkt.judul}" berhasil diterbitkan ke Cloud & siap muncul di HP siswa Kelas ${pkt.kelas}!`
-          : `Paket disimpan lokal, namun gagal terhubung ke internet cloud.`,
-        ok ? 'success' : 'error'
-      );
-    }
-
     function openCreatePaketModal() {
       const guru = state.auth.user;
       openModal(`
@@ -929,11 +998,11 @@
               </div>
             </div>
             <div class="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
-              Target Otomatis: <strong>Kelas ${escapeHtml(guru?.kelas || '4')}</strong> (Langsung diterbitkan ke halaman ujian siswa kelas ${escapeHtml(guru?.kelas || '4')})
+              Target Otomatis: <strong>Kelas ${escapeHtml(guru?.kelas || '4')}</strong>
             </div>
             <div class="flex justify-end gap-2 pt-2">
               <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Batal</button>
-              <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">Simpan & Terbitkan</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">Simpan Paket</button>
             </div>
           </form>
         </div>
@@ -955,6 +1024,7 @@
         guruNama: guru.nama,
         durasiMenit: durasi,
         status: 'Terbit',
+        supabaseSynced: false,
         createdAt: new Date().toISOString(),
         soal: []
       };
@@ -962,7 +1032,7 @@
       state.ui.selectedPaketId = newPaket.id;
       ensureActiveJadwalForPaket(newPaket);
       closeModal();
-      showToast('Paket soal berhasil dibuat & diterbitkan ke siswa!', 'success');
+      showToast('Paket soal berhasil dibuat! Tambahkan soal lalu klik "Upload ke Supabase".', 'success');
       render();
     }
 
@@ -1051,9 +1121,10 @@
         kunci: document.getElementById('ms-kunci').value,
         bobot: 10
       });
+      pkt.supabaseSynced = false;
       ensureActiveJadwalForPaket(pkt);
       closeModal();
-      showToast('Butir soal berhasil ditambahkan!', 'success');
+      showToast('Butir soal ditambahkan! Klik "Upload ke Supabase" untuk memperbarui database.', 'success');
       render();
     }
 
@@ -1061,6 +1132,7 @@
       const pkt = state.paketSoal.find(p => p.id === paketId);
       if (!pkt) return;
       pkt.soal = pkt.soal.filter(s => s.id !== soalId);
+      pkt.supabaseSynced = false;
       saveState(true);
       showToast('Soal dihapus dari paket.', 'info');
       render();
@@ -1089,7 +1161,7 @@
             <button onclick="closeModal()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold">✕</button>
           </div>
           <p class="text-xs text-slate-600 mb-3 leading-relaxed">
-            Masukkan Gemini API Key Anda agar ekstraksi AI multi-soal dan auto-crop gambar berjalan maksimal setelah deploy di Vercel. Jika dikosongkan, sistem otomatis memakai mesin OCR lokal & parser Word.
+            Masukkan Gemini API Key Anda agar ekstraksi AI multi-soal berjalan maksimal setelah deploy di Vercel. Jika dikosongkan, sistem otomatis memakai mesin OCR lokal & parser Word.
           </p>
           <input id="vercel-gemini-key-input" type="password" value="${escapeHtml(current)}" placeholder="AIzaSy..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono mb-4 focus:border-amber-500 focus:outline-none" />
           <div class="flex justify-end gap-2">
@@ -1207,7 +1279,7 @@
       try {
         const dataUrl = await new Promise((res, rej) => {
           const reader = new FileReader();
-          reader.onload = () => res(r.result || reader.result);
+          reader.onload = () => res(reader.result);
           reader.onerror = rej;
           reader.readAsDataURL(file);
         });
@@ -1345,6 +1417,7 @@
           guruNama: guru.nama,
           durasiMenit: 45,
           status: 'Terbit',
+          supabaseSynced: false,
           createdAt: new Date().toISOString(),
           soal: []
         };
@@ -1355,11 +1428,12 @@
       state.ui.konversiResults.forEach(item => {
         targetPaket.soal.push({ ...item, id: 'Q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5) });
       });
+      targetPaket.supabaseSynced = false;
       ensureActiveJadwalForPaket(targetPaket);
       const count = state.ui.konversiResults.length;
       state.ui.konversiResults = [];
       state.ui.guruTab = 'paket';
-      showToast(`${count} soal berhasil dimasukkan ke paket "${targetPaket.judul}" & diterbitkan!`, 'success');
+      showToast(`${count} soal masuk ke paket "${targetPaket.judul}". Klik "Upload ke Supabase" agar diakses siswa!`, 'success');
       render();
     }
 
@@ -1379,7 +1453,7 @@
     });
 
     // =========================================================================
-    // 9. SISWA: UJIAN AKTIF, TIMER, & PENYALURAN NILAI KE GURU KELAS
+    // 9. SISWA: UJIAN AKTIF, TIMER, & PENYALURAN NILAI KE GURU / SUPABASE
     // =========================================================================
     function startExamForSchedule(jadwalId) {
       const jdw = state.jadwalUjian.find(j => j.id === jadwalId);
@@ -1442,7 +1516,7 @@
       render();
     }
 
-    function submitActiveExam(autoSubmit = false) {
+    async function submitActiveExam(autoSubmit = false) {
       const exam = state.ui.activeExam;
       if (!exam) return;
       const pkt = state.paketSoal.find(p => p.id === exam.paketId);
@@ -1463,8 +1537,7 @@
       }
       const skor = totalSoal > 0 ? Math.round((benar / totalSoal) * 100) : 0;
 
-      state.hasilUjian = state.hasilUjian.filter(h => !(h.siswaId === siswa.id && h.paketId === pkt.id));
-      state.hasilUjian.unshift({
+      const hasilBaru = {
         id: 'HSL-' + Date.now(),
         siswaId: siswa.id,
         siswaNama: siswa.nama,
@@ -1481,15 +1554,19 @@
         skor,
         violations: exam.violations,
         submittedAt: new Date().toLocaleString('id-ID')
-      });
+      };
+
+      state.hasilUjian = state.hasilUjian.filter(h => !(h.siswaId === siswa.id && h.paketId === pkt.id));
+      state.hasilUjian.unshift(hasilBaru);
 
       state.ui.activeExam = null;
       state.ui.siswaTab = 'nilai';
       saveState(true);
+      await pushStudentScoreToSupabase(hasilBaru);
       showToast(
         autoSubmit
           ? `Waktu habis! Ujian otomatis dikumpulkan. Nilai Anda: ${skor}`
-          : `Ujian berhasil dikirim ke Guru Kelas ${siswa.kelas}! Nilai Anda: ${skor}`,
+          : `Ujian berhasil dikirim! Nilai Anda: ${skor}`,
         'success'
       );
       render();
@@ -1584,6 +1661,7 @@
           ? `GURU KELAS • KELAS ${state.auth.user?.kelas}`
           : `SISWA • KELAS ${state.auth.user?.kelas}`;
       const userName = state.auth.user?.nama || '';
+      const sbReady = getSupabaseCredentials().configured;
 
       return `
         <header class="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
@@ -1603,11 +1681,23 @@
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
-              <button type="button" onclick="forceManualCloudSync()"
-                class="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center gap-1.5">
-                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>Sinkron</span>
-              </button>
+              ${state.auth.role !== 'siswa' ? `
+                <button type="button" onclick="openSupabaseSetupModal()"
+                  class="min-h-[40px] px-3 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 ${
+                    sbReady
+                      ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                  }">
+                  <span class="w-2 h-2 rounded-full ${sbReady ? 'bg-emerald-500' : 'bg-amber-500 animate-ping'}"></span>
+                  <span>${sbReady ? 'Supabase Aktif' : 'Setup Supabase'}</span>
+                </button>
+              ` : `
+                <button type="button" onclick="pullFromSupabaseDatabase(true)"
+                  class="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span>Sinkron Soal</span>
+                </button>
+              `}
               <button type="button" onclick="logoutUser()"
                 class="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold">
                 Keluar
@@ -1619,6 +1709,7 @@
     }
 
     function renderRoleSidebar(navItems, activeId, onSelectFnName) {
+      const sbReady = getSupabaseCredentials().configured;
       return `
         ${state.ui.sidebarOpen ? `<div onclick="toggleSidebar()" class="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs lg:hidden"></div>` : ''}
         <aside class="${state.ui.sidebarOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} lg:flex lg:static lg:w-64 w-72 shrink-0 flex-col bg-white border-r border-slate-200 p-4 justify-between">
@@ -1644,8 +1735,8 @@
             </nav>
           </div>
           <div class="pt-4 border-t border-slate-100 space-y-2">
-            <div class="px-3 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">
-              Status: <strong class="text-emerald-700">● Cloud Terhubung</strong>
+            <div class="px-3 py-2.5 rounded-2xl ${sbReady ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'} border text-[11px] font-semibold">
+              Database: <strong>${sbReady ? '● Supabase Terhubung' : '○ Belum Setup Supabase'}</strong>
             </div>
           </div>
         </aside>
@@ -1745,7 +1836,7 @@
 
               <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
                 <span>Total Terindeks: <strong>${state.siswaList.length} Siswa (Kelas 1–6)</strong></span>
-                <span class="text-emerald-700 font-bold">● Sinkron Otomatis</span>
+                <span class="text-emerald-700 font-bold">● Database Supabase</span>
               </div>
             </form>
           </div>
@@ -1885,6 +1976,8 @@
       let activePaket = myPakets.find(p => p.id === state.ui.selectedPaketId) || myPakets[0] || null;
       const myHasil = getFilteredHasilUjianForCurrentRole();
       const hasApiKey = Boolean(getEffectiveGeminiApiKey());
+      const isUploadingThis = activePaket && state.ui.uploadingPaketId === activePaket.id;
+
       const guruNav = [
         { id: 'paket', label: `📚 Paket Soal Kelas ${guru.kelas} (${myPakets.length})` },
         { id: 'konversi', label: '✨ Generate Gambar / Word' },
@@ -1901,7 +1994,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 class="text-lg font-extrabold text-slate-900">Manajemen Paket Soal — Kelas ${escapeHtml(guru.kelas)}</h2>
-                    <p class="text-xs text-slate-500">Setiap paket yang diterbitkan otomatis tersinkron ke ruang ujian siswa Kelas ${escapeHtml(guru.kelas)}.</p>
+                    <p class="text-xs text-slate-500">Setelah paket soal siap, klik <strong>Upload ke Supabase</strong> agar langsung muncul di HP siswa Kelas ${escapeHtml(guru.kelas)}.</p>
                   </div>
                   <div class="flex flex-wrap gap-2">
                     <button onclick="setGuruTab('konversi')" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold">
@@ -1917,12 +2010,13 @@
                   <div class="flex flex-wrap gap-2">
                     ${myPakets.map(p => `
                       <button onclick="state.ui.selectedPaketId='${escapeHtml(p.id)}'; render();"
-                        class="px-4 py-2.5 rounded-2xl text-xs font-extrabold border transition ${
+                        class="px-4 py-2.5 rounded-2xl text-xs font-extrabold border transition flex items-center gap-2 ${
                           activePaket && activePaket.id === p.id
                             ? 'bg-amber-100 border-amber-400 text-amber-950'
                             : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                         }">
-                        ${escapeHtml(p.judul)} (${p.soal.length} Soal)
+                        <span>${escapeHtml(p.judul)} (${p.soal.length} Soal)</span>
+                        ${p.supabaseSynced ? `<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">Supabase ✓</span>` : ''}
                       </button>
                     `).join('')}
                   </div>
@@ -1937,19 +2031,23 @@
                   <div class="pt-4 border-t border-slate-200 space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                       <div>
-                        <div class="flex items-center gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
                           <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(activePaket.judul)}</h3>
-                          <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">Aktif di Ujian Siswa</span>
+                          ${activePaket.supabaseSynced
+                            ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">✓ Terupload ke Supabase (${escapeHtml(activePaket.lastUploadedAt || 'Aktif')})</span>`
+                            : `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold">Siap Upload ke Supabase</span>`
+                          }
                         </div>
                         <p class="text-xs text-slate-500 mt-0.5">Mapel: ${escapeHtml(activePaket.mapel)} • Durasi: ${activePaket.durasiMenit} Menit • Jumlah Soal: ${activePaket.soal.length}</p>
                       </div>
                       <div class="flex flex-wrap gap-2">
-                        <button onclick="publishPaketToCloudNow('${escapeHtml(activePaket.id)}')"
-                          class="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
-                          Terbitkan ke Siswa Kelas ${escapeHtml(guru.kelas)}
+                        <button type="button" ${isUploadingThis ? 'disabled' : ''} onclick="uploadPaketToSupabase('${escapeHtml(activePaket.id)}')"
+                          class="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5">
+                          <span>☁️</span>
+                          <span>${isUploadingThis ? 'Mengupload...' : 'Upload ke Supabase'}</span>
                         </button>
-                        <button onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
-                          class="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+                        <button type="button" onclick="openAddManualSoalModal('${escapeHtml(activePaket.id)}')"
+                          class="min-h-[42px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
                           + Tambah Soal Manual
                         </button>
                       </div>
@@ -2141,8 +2239,8 @@
               <section class="space-y-3">
                 <div class="flex items-center justify-between gap-2">
                   <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Paket Ujian Aktif — Kelas ${escapeHtml(siswa.kelas)}</h2>
-                  <button type="button" onclick="forceManualCloudSync()" class="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-extrabold text-slate-700">
-                    ↻ Cek Soal Terbaru
+                  <button type="button" onclick="pullFromSupabaseDatabase(true)" class="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-extrabold text-slate-700">
+                    ↻ Muat Soal Supabase
                   </button>
                 </div>
                 ${availableExams.length ? `
@@ -2175,7 +2273,7 @@
                 ` : `
                   <div class="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center">
                     <p class="text-sm font-bold text-slate-700">Belum ada paket ujian aktif untuk Kelas ${escapeHtml(siswa.kelas)} saat ini.</p>
-                    <p class="text-xs text-slate-500 mt-1">Klik tombol "Cek Soal Terbaru" jika Guru Kelas ${escapeHtml(siswa.kelas)} baru saja menerbitkan soal.</p>
+                    <p class="text-xs text-slate-500 mt-1">Klik tombol "Muat Soal Supabase" setelah Guru Kelas ${escapeHtml(siswa.kelas)} mengupload paket soal.</p>
                   </div>
                 `}
               </section>
@@ -2326,7 +2424,7 @@
 
     window.onload = function () {
       try {
-        initCloudSync();
+        startSupabaseAutoSync();
         render();
       } catch (err) {
         console.error('Initial render error:', err);
