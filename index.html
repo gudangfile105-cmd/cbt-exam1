@@ -274,6 +274,7 @@
           siswaSearchQuery: '',
           selectedPaketId: 'PKT-DEMO-4',
           konversiLoading: false,
+          konversiProgress: 0,
           konversiStatus: '',
           konversiResults: [],
           activeExam: null,
@@ -1206,47 +1207,76 @@ with check (true);`;
     }
 
     function parseTextBlocksToQuestions(rawText, attachedImage = '') {
+      // Normalisasi agresif agar nomor soal dan opsi A-D yang sebaris/berdempetan terpisah rapi
       const normalizedText = rawText
-        .replace(/\s+([B-Db-d])[\.\)]\s+/g, '\n$1. ')
-        .replace(/([a-zA-Z0-9\?\.\!])([B-Db-d])[\.\)]\s+/g, '$1\n$2. ');
+        .replace(/\u00A0/g, ' ')
+        .replace(/([^\n])\s+(\d{1,3})[\.\)]\s+(?=[A-Z0-9"“'(])/g, '$1\n$2. ')
+        .replace(/\s+([A-Da-d])[\.\)]\s+/g, '\n$1. ')
+        .replace(/([a-zA-Z0-9\?\.\!\)])([A-Da-d])[\.\)]\s+/g, '$1\n$2. ');
+
       const lines = normalizedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       const questions = [];
       let current = null;
 
       const pushCurrent = () => {
         if (!current || !current.pertanyaan) return;
+        const cleanPertanyaan = current.pertanyaan.trim();
+        if (!cleanPertanyaan) return;
         while (current.opsi.length < 4) {
           const nextKey = ['A', 'B', 'C', 'D'][current.opsi.length];
           current.opsi.push({ key: nextKey, text: `Pilihan ${nextKey}` });
         }
-        questions.push(current);
+        questions.push({
+          ...current,
+          pertanyaan: cleanPertanyaan
+        });
       };
 
       for (const line of lines) {
-        const qMatch = line.match(/^(\d+)[\.\)]\s*(.+)/);
-        const optMatch = line.match(/^([A-Da-d])[\.\)]\s*(.+)/);
-        const keyMatch = line.match(/^(?:Kunci|Jawaban)\s*[:\-]\s*([A-Da-d])/i);
+        // Abaikan header kop soal umum
+        if (/^(PEMERINTAH|DINAS PENDIDIKAN|ASESMEN|PENILAIAN|ULANGAN|MATA PELAJARAN|KELAS|HARI|TANGGAL|WAKTU|NAMA|NO\.?\s*ABSEN|PETUNJUK|I\.\s*Berilah)/i.test(line)) {
+          continue;
+        }
+
+        const qMatch = line.match(/^(\d{1,3})[\.\)\-]\s*(.+)/);
+        const optMatch = line.match(/^([A-Da-d])[\.\)\-]\s*(.+)/);
+        const keyMatch = line.match(/^(?:Kunci|Jawaban|Kunci\s+Jawaban)\s*[:\-=]\s*([A-Da-d])/i);
 
         if (keyMatch && current) {
           current.kunci = keyMatch[1].toUpperCase();
         } else if (optMatch && current) {
           const k = optMatch[1].toUpperCase();
           const existing = current.opsi.find(o => o.key === k);
-          if (existing) existing.text = optMatch[2].trim();
-          else current.opsi.push({ key: k, text: optMatch[2].trim() });
+          if (existing) {
+            existing.text = optMatch[2].trim();
+          } else {
+            current.opsi.push({ key: k, text: optMatch[2].trim() });
+          }
         } else if (qMatch) {
-          pushCurrent();
-          current = {
-            id: 'GEN-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-            tipe: 'PG',
-            pertanyaan: qMatch[2].trim(),
-            gambar: questions.length === 0 ? attachedImage : '',
-            opsi: [],
-            kunci: 'A',
-            bobot: 10
-          };
-        } else if (current && current.opsi.length === 0) {
-          current.pertanyaan += ' ' + line;
+          const numVal = parseInt(qMatch[1], 10);
+          // Pastikan nomor soal masuk akal (1..150) dan bukan angka tahun/tanggal
+          if (numVal >= 1 && numVal <= 150) {
+            pushCurrent();
+            current = {
+              id: 'GEN-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+              tipe: 'PG',
+              pertanyaan: qMatch[2].trim(),
+              gambar: questions.length === 0 ? attachedImage : '',
+              opsi: [],
+              kunci: 'A',
+              bobot: 10
+            };
+          } else if (current && current.opsi.length === 0) {
+            current.pertanyaan += ' ' + line;
+          }
+        } else if (current) {
+          if (current.opsi.length === 0) {
+            current.pertanyaan += ' ' + line;
+          } else {
+            // Sambung teks opsi terakhir jika terpotong baris baru
+            const lastOpt = current.opsi[current.opsi.length - 1];
+            if (lastOpt) lastOpt.text += ' ' + line;
+          }
         }
       }
       pushCurrent();
@@ -1255,7 +1285,7 @@ with check (true);`;
         questions.push({
           id: 'GEN-' + Date.now(),
           tipe: 'PG',
-          pertanyaan: rawText.trim().slice(0, 600),
+          pertanyaan: rawText.trim().slice(0, 800),
           gambar: attachedImage,
           opsi: [
             { key: 'A', text: 'Pilihan A' },
@@ -1270,10 +1300,27 @@ with check (true);`;
       return questions;
     }
 
+    function updateKonversiProgress(percent, statusText) {
+      state.ui.konversiProgress = Math.min(100, Math.max(0, Math.round(percent)));
+      state.ui.konversiStatus = statusText;
+      const barEl = document.getElementById('konversi-progress-bar');
+      const pctEl = document.getElementById('konversi-progress-pct');
+      const txtEl = document.getElementById('konversi-progress-text');
+      if (barEl && pctEl && txtEl) {
+        barEl.style.width = `${state.ui.konversiProgress}%`;
+        pctEl.textContent = `${state.ui.konversiProgress}%`;
+        txtEl.textContent = statusText;
+      } else {
+        render();
+      }
+    }
+
     async function processUploadedImageForQuestions(file) {
       if (!file) return;
       state.ui.konversiLoading = true;
-      state.ui.konversiStatus = 'Membaca & memproses gambar soal...';
+      state.ui.konversiResults = [];
+      state.ui.konversiProgress = 8;
+      state.ui.konversiStatus = 'Memuat file gambar soal...';
       render();
 
       try {
@@ -1284,16 +1331,16 @@ with check (true);`;
           reader.readAsDataURL(file);
         });
 
-        const compressed = await compressImageDataUrl(dataUrl, 680, 0.72);
-        const croppedFigure = await detectAndCropIllustrationFromImage(compressed);
+        updateKonversiProgress(25, 'Mengoptimalkan resolusi & kejernihan teks gambar...');
+        const compressed = await compressImageDataUrl(dataUrl, 1280, 0.85);
+        const croppedFigure = await detectAndCropIllustrationFromImage(await compressImageDataUrl(dataUrl, 640, 0.72));
         const apiKey = getEffectiveGeminiApiKey();
 
         if (apiKey) {
-          state.ui.konversiStatus = 'Mengekstrak soal & kunci jawaban dengan Gemini AI...';
-          render();
+          updateKonversiProgress(48, 'Mengirim gambar ke Gemini AI untuk ekstraksi soal & opsi...');
           const base64Data = compressed.split(',')[1];
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const prompt = `Ekstrak seluruh soal pilihan ganda dari gambar ini ke format JSON array murni tanpa markdown. Setiap objek wajib memiliki properti: "pertanyaan" (string), "opsi" (array 4 objek {"key":"A","text":"..."}), "kunci" ("A"|"B"|"C"|"D"), "adaGambar" (boolean jika soal merujuk gambar/diagram).`;
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const prompt = `Ekstrak SELURUH nomor soal pilihan ganda yang terlihat di gambar ini secara berurutan tanpa ada yang terlewat ke format JSON array murni (tanpa markdown \`\`\`). Setiap objek wajib berisi: "pertanyaan" (string lengkap), "opsi" (array 4 objek {"key":"A","text":"..."}), "kunci" ("A"|"B"|"C"|"D"), "adaGambar" (boolean true jika soal memiliki gambar/ilustrasi).`;
 
           const resp = await fetch(endpoint, {
             method: 'POST',
@@ -1302,13 +1349,14 @@ with check (true);`;
               contents: [{
                 parts: [
                   { text: prompt },
-                  { inline_data: { mime_type: 'image/jpeg', data: base64Data } }
+                  { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
                 ]
               }]
             })
           });
 
           if (resp.ok) {
+            updateKonversiProgress(82, 'Menyusun hasil ekstraksi AI ke format paket soal...');
             const json = await resp.json();
             const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
             const cleaned = rawReply.replace(/```json|```/gi, '').trim();
@@ -1325,8 +1373,8 @@ with check (true);`;
                 kunci: (item.kunci || 'A').toUpperCase(),
                 bobot: 10
               }));
+              updateKonversiProgress(100, `Selesai! ${state.ui.konversiResults.length} soal berhasil diekstrak dengan AI.`);
               state.ui.konversiLoading = false;
-              state.ui.konversiStatus = `Berhasil mengekstrak ${state.ui.konversiResults.length} soal dengan AI.`;
               showToast(`${state.ui.konversiResults.length} soal berhasil diekstrak!`, 'success');
               render();
               return;
@@ -1334,22 +1382,30 @@ with check (true);`;
           }
         }
 
-        state.ui.konversiStatus = 'Menjalankan OCR lokal pada gambar soal...';
-        render();
+        updateKonversiProgress(40, 'Menjalankan mesin OCR lokal (Bahasa Indonesia & Inggris)...');
         let ocrText = '';
         if (typeof Tesseract !== 'undefined') {
-          const ocrRes = await Tesseract.recognize(compressed, 'ind+eng');
+          const ocrRes = await Tesseract.recognize(compressed, 'ind+eng', {
+            logger: (m) => {
+              if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+                const pct = 45 + Math.round(m.progress * 45);
+                updateKonversiProgress(pct, `Membaca teks pada gambar (${Math.round(m.progress * 100)}%)...`);
+              }
+            }
+          });
           ocrText = ocrRes?.data?.text || '';
         }
+        updateKonversiProgress(94, 'Memisahkan nomor soal & pilihan jawaban A–D...');
         const parsedLocal = parseTextBlocksToQuestions(ocrText || '1. Perhatikan gambar berikut! Jawaban yang tepat adalah ...', croppedFigure);
         state.ui.konversiResults = parsedLocal;
+        updateKonversiProgress(100, `Selesai! ${parsedLocal.length} butir soal berhasil terbaca.`);
         state.ui.konversiLoading = false;
-        state.ui.konversiStatus = `Berhasil mengekstrak ${parsedLocal.length} soal (Mode OCR + Capture Gambar).`;
-        showToast('Gambar soal berhasil diproses!', 'success');
+        showToast(`${parsedLocal.length} soal berhasil diekstrak dari gambar!`, 'success');
       } catch (err) {
         console.error(err);
         state.ui.konversiLoading = false;
-        state.ui.konversiStatus = 'Terjadi kendala saat membaca gambar.';
+        state.ui.konversiProgress = 0;
+        state.ui.konversiStatus = 'Terjadi kendala saat membaca gambar: ' + (err.message || 'Coba gambar yang lebih jelas');
         showToast('Gagal memproses gambar soal.', 'error');
       }
       render();
@@ -1358,44 +1414,125 @@ with check (true);`;
     async function processUploadedDocxForQuestions(file) {
       if (!file) return;
       state.ui.konversiLoading = true;
-      state.ui.konversiStatus = 'Mengekstrak teks & gambar dari dokumen Word (.docx)...';
+      state.ui.konversiResults = [];
+      state.ui.konversiProgress = 10;
+      state.ui.konversiStatus = 'Membuka arsip dokumen Word (.docx)...';
       render();
 
       try {
         if (typeof JSZip === 'undefined') {
-          throw new Error('JSZip belum termuat');
+          throw new Error('Library JSZip belum termuat');
         }
         const arrayBuffer = await file.arrayBuffer();
+        updateKonversiProgress(28, 'Membaca struktur XML & relasi gambar Word...');
         const zip = await JSZip.loadAsync(arrayBuffer);
         const docXmlFile = zip.file('word/document.xml');
         if (!docXmlFile) throw new Error('File word/document.xml tidak ditemukan');
 
+        // Peta relasi rId -> target gambar di dalam .docx
+        const relMap = {};
+        const relsFile = zip.file('word/_rels/document.xml.rels');
+        if (relsFile) {
+          const relsXml = await relsFile.async('string');
+          const relDoc = new DOMParser().parseFromString(relsXml, 'application/xml');
+          Array.from(relDoc.getElementsByTagName('Relationship')).forEach(rel => {
+            const id = rel.getAttribute('Id');
+            const target = rel.getAttribute('Target');
+            if (id && target) {
+              relMap[id] = target.startsWith('/') ? target.slice(1) : 'word/' + target.replace(/^\.\//, '');
+            }
+          });
+        }
+
+        updateKonversiProgress(52, 'Mengekstrak seluruh paragraf, tabel, & penomoran otomatis...');
         const xmlText = await docXmlFile.async('string');
         const parser = new DOMParser();
         const xmlDoc = parser.parseFromString(xmlText, 'application/xml');
-        const paragraphs = Array.from(xmlDoc.getElementsByTagName('w:p'));
-        const extractedLines = paragraphs.map(p => {
-          const texts = Array.from(p.getElementsByTagName('w:t')).map(t => t.textContent);
-          return texts.join('').trim();
-        }).filter(Boolean);
 
-        let embeddedImg = '';
-        const mediaKeys = Object.keys(zip.files).filter(k => k.startsWith('word/media/') && /\.(png|jpe?g)$/i.test(k));
-        if (mediaKeys.length > 0) {
-          const base64 = await zip.files[mediaKeys[0]].async('base64');
-          const mime = mediaKeys[0].toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
-          embeddedImg = await compressImageDataUrl(`data:${mime};base64,${base64}`);
+        // Ambil semua elemen paragraf (termasuk yang berada di dalam tabel w:tbl)
+        const paragraphs = Array.from(xmlDoc.getElementsByTagName('w:p'));
+        let autoNumCounter = 0;
+        const extractedLines = [];
+        const paragraphImages = {};
+
+        for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+          const p = paragraphs[pIdx];
+
+          // Deteksi gambar tersemat di dalam paragraf ini (a:blip r:embed)
+          const blips = Array.from(p.getElementsByTagName('a:blip'));
+          for (const blip of blips) {
+            const embedId = blip.getAttribute('r:embed');
+            const mediaPath = embedId ? relMap[embedId] : '';
+            if (mediaPath && zip.files[mediaPath] && /\.(png|jpe?g|gif|webp)$/i.test(mediaPath)) {
+              try {
+                const b64 = await zip.files[mediaPath].async('base64');
+                const mime = mediaPath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+                paragraphImages[extractedLines.length] = await compressImageDataUrl(`data:${mime};base64,${b64}`, 640, 0.72);
+              } catch (_) {}
+            }
+          }
+
+          // Gabungkan teks + tab agar opsi sebaris tidak menempel
+          let lineText = '';
+          const walkNodes = (node) => {
+            if (!node) return;
+            if (node.nodeName === 'w:t') {
+              lineText += node.textContent;
+            } else if (node.nodeName === 'w:tab') {
+              lineText += '   ';
+            } else if (node.nodeName === 'w:br') {
+              lineText += '\n';
+            } else if (node.childNodes) {
+              node.childNodes.forEach(walkNodes);
+            }
+          };
+          walkNodes(p);
+          lineText = lineText.trim();
+          if (!lineText) continue;
+
+          // Jika paragraf memakai numbering otomatis Word (<w:numPr>) dan belum diawali nomor/huruf
+          const hasNumPr = p.getElementsByTagName('w:numPr').length > 0;
+          if (hasNumPr && !/^(\d{1,3}|[A-Da-d])[\.\)\-]/.test(lineText)) {
+            const ilvlEl = p.getElementsByTagName('w:ilvl')[0];
+            const ilvl = ilvlEl ? parseInt(ilvlEl.getAttribute('w:val') || '0', 10) : 0;
+            if (ilvl === 0) {
+              autoNumCounter += 1;
+              lineText = `${autoNumCounter}. ${lineText}`;
+            }
+          }
+
+          extractedLines.push(lineText);
         }
 
-        const parsed = parseTextBlocksToQuestions(extractedLines.join('\n'), embeddedImg);
+        updateKonversiProgress(78, 'Menyusun butir soal, pilihan A–D, & mencocokkan gambar...');
+        const fallbackFirstImg = Object.values(paragraphImages)[0] || '';
+        const parsed = parseTextBlocksToQuestions(extractedLines.join('\n'), fallbackFirstImg);
+
+        // Pasangkan gambar ke soal yang posisinya berdekatan jika ada lebih dari 1 gambar
+        const imgEntries = Object.entries(paragraphImages);
+        if (imgEntries.length > 0 && parsed.length > 0) {
+          imgEntries.forEach(([lineIdxStr, imgData], i) => {
+            const approxQIdx = Math.min(
+              parsed.length - 1,
+              Math.floor((parseInt(lineIdxStr, 10) / Math.max(1, extractedLines.length)) * parsed.length)
+            );
+            if (!parsed[approxQIdx].gambar) {
+              parsed[approxQIdx].gambar = imgData;
+            } else if (i < parsed.length && !parsed[i].gambar) {
+              parsed[i].gambar = imgData;
+            }
+          });
+        }
+
+        updateKonversiProgress(100, `Selesai! ${parsed.length} butir soal berhasil diekstrak dari Word.`);
         state.ui.konversiResults = parsed;
         state.ui.konversiLoading = false;
-        state.ui.konversiStatus = `Berhasil mengekstrak ${parsed.length} butir soal dari Word (.docx).`;
-        showToast(`${parsed.length} soal Word berhasil diekstrak!`, 'success');
+        showToast(`Sukses! ${parsed.length} soal Word berhasil diekstrak.`, 'success');
       } catch (err) {
         console.error(err);
         state.ui.konversiLoading = false;
-        state.ui.konversiStatus = 'Gagal membaca file .docx. Pastikan format dokumen valid.';
+        state.ui.konversiProgress = 0;
+        state.ui.konversiStatus = 'Gagal membaca file .docx: ' + (err.message || 'Pastikan format .docx valid');
         showToast('Gagal membaca file Word (.docx).', 'error');
       }
       render();
@@ -2114,13 +2251,22 @@ with check (true);`;
                 </div>
 
                 ${state.ui.konversiLoading ? `
-                  <div class="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 flex items-center gap-3">
-                    <span class="animate-spin text-base">⏳</span>
-                    <span>${escapeHtml(state.ui.konversiStatus)}</span>
+                  <div class="p-5 rounded-2xl bg-amber-50 border border-amber-300 space-y-2.5 shadow-xs">
+                    <div class="flex items-center justify-between text-xs font-extrabold text-amber-950">
+                      <span class="flex items-center gap-2">
+                        <span class="inline-block w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin"></span>
+                        <span id="konversi-progress-text">${escapeHtml(state.ui.konversiStatus || 'Memproses dokumen...')}</span>
+                      </span>
+                      <span id="konversi-progress-pct" class="px-2 py-0.5 rounded-lg bg-amber-200 text-amber-950 font-mono">${state.ui.konversiProgress || 0}%</span>
+                    </div>
+                    <div class="w-full h-3 rounded-full bg-amber-200/80 overflow-hidden">
+                      <div id="konversi-progress-bar" class="h-full bg-amber-500 rounded-full transition-all duration-300" style="width: ${state.ui.konversiProgress || 0}%"></div>
+                    </div>
                   </div>
                 ` : state.ui.konversiStatus ? `
-                  <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
-                    ${escapeHtml(state.ui.konversiStatus)}
+                  <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900 flex items-center justify-between">
+                    <span>✓ ${escapeHtml(state.ui.konversiStatus)}</span>
+                    <span class="font-mono text-[11px] bg-emerald-100 px-2 py-0.5 rounded">100%</span>
                   </div>
                 ` : ''}
 
@@ -2135,12 +2281,15 @@ with check (true);`;
                     <div class="space-y-3">
                       ${state.ui.konversiResults.map((item, idx) => `
                         <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
-                          <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(item.pertanyaan)}</div>
+                          <div class="flex items-start justify-between gap-2">
+                            <div class="text-xs sm:text-sm font-bold text-slate-900">${idx + 1}. ${escapeHtml(item.pertanyaan)}</div>
+                            <button type="button" onclick="state.ui.konversiResults.splice(${idx}, 1); render();" class="shrink-0 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">Hapus</button>
+                          </div>
                           ${item.gambar ? `<img src="${item.gambar}" alt="Capture Soal" class="max-h-44 rounded-xl border border-slate-200" />` : ''}
                           <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
                             ${item.opsi.map(o => `
-                              <div class="px-3 py-1.5 rounded-lg bg-white border border-slate-200">
-                                <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}
+                              <div class="px-3 py-1.5 rounded-lg border ${o.key === item.kunci ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold' : 'bg-white border-slate-200'}">
+                                <strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)} ${o.key === item.kunci ? '✓' : ''}
                               </div>
                             `).join('')}
                           </div>
